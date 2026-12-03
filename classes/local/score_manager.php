@@ -163,11 +163,73 @@ final class score_manager {
     }
 
     /**
+     * The learner's own previous released score at the same activity, for the scoring prompt (0.8.0, D33).
+     *
+     * Previous means the latest recording by the same learner in the same
+     * activity that comes before this one and whose current score (a
+     * teacher's, else the AI's) is released and has a percentage. "Before" is
+     * by attempt number, then id, the same key view_page::progress() sorts by,
+     * so the attempt the prompt compares with is the row before it in the
+     * learner's own progress table. A score held
+     * for review (D28) is skipped, because the learner hasn't seen it and the
+     * new feedback mustn't quote it. Nobody else's data is ever read.
+     *
+     * @param \stdClass $rec The presenterai_recording row being scored.
+     * @return array|null ['recordingid' => int, 'pct' => float, 'tips' => string[]], or null when there's none.
+     */
+    public static function previous_released(\stdClass $rec): ?array {
+        global $DB;
+
+        $attempt = (int) ($rec->attemptnumber ?? 0);
+        // The limit is deliberate: a learner rarely has more than a handful of
+        // attempts, and only the first earlier one with a released score is
+        // used, so 20 bounds the query without ever missing a realistic case.
+        $earlier = $DB->get_records_select(
+            'presenterai_recording',
+            'presenteraiid = :p AND userid = :u AND id <> :id AND status = :scored
+                AND (attemptnumber < :n1 OR (attemptnumber = :n2 AND id < :id2))',
+            [
+                'p' => (int) $rec->presenteraiid,
+                'u' => (int) $rec->userid,
+                'id' => (int) $rec->id,
+                'id2' => (int) $rec->id,
+                'scored' => self::RECORDING_STATUS_SCORED,
+                'n1' => $attempt,
+                'n2' => $attempt,
+            ],
+            'attemptnumber DESC, id DESC',
+            'id',
+            0,
+            20
+        );
+        if (empty($earlier)) {
+            return null;
+        }
+        $current = self::current_scores(array_keys($earlier));
+        foreach (array_keys($earlier) as $rid) {
+            $score = $current[(int) $rid] ?? null;
+            if ($score === null || $score->overallpct === null || !self::is_released($score)) {
+                continue;
+            }
+            $tips = [];
+            $decoded = json_decode((string) ($score->tips ?? ''), true);
+            foreach (is_array($decoded) ? $decoded : [] as $tip) {
+                if (is_scalar($tip) && trim((string) $tip) !== '') {
+                    $tips[] = trim((string) $tip);
+                }
+            }
+            return ['recordingid' => (int) $rid, 'pct' => (float) $score->overallpct, 'tips' => $tips];
+        }
+        return null;
+    }
+
+    /**
      * The criteria of a score row, in a shape the screens can rely on.
      *
      * @param \stdClass $score A presenterai_score row.
      * @return array[] A list of ['name' => string, 'score' => int, 'max_score' => int,
-     *                 'feedback' => string, 'assessed' => bool, 'visual' => bool, 'counts' => bool].
+     *                 'feedback' => string, 'assessed' => bool, 'visual' => bool, 'counts' => bool],
+     *                 plus 'level' => string (0.6.0) on an entry that stored the label of the level it reached.
      *                 An absent visual flag reads false and an absent counts flag reads true.
      */
     public static function decode_criteria(\stdClass $score): array {
@@ -181,7 +243,7 @@ final class score_manager {
             if (!is_array($entry)) {
                 continue;
             }
-            $criteria[] = [
+            $decoded = [
                 'name' => isset($entry['name']) && is_scalar($entry['name']) ? (string) $entry['name'] : '',
                 'score' => isset($entry['score']) && is_numeric($entry['score']) ? (int) $entry['score'] : 0,
                 'max_score' => isset($entry['max_score']) && is_numeric($entry['max_score'])
@@ -192,8 +254,26 @@ final class score_manager {
                 'visual' => !empty($entry['visual']),
                 'counts' => ($entry['counts'] ?? null) !== false,
             ];
+            $level = self::clean_level_label($entry['level'] ?? null);
+            if ($level !== '') {
+                $decoded['level'] = $level;
+            }
+            $criteria[] = $decoded;
         }
         return $criteria;
+    }
+
+    /**
+     * A stored level label, trimmed and bounded, or '' when there isn't a usable one.
+     *
+     * @param mixed $raw The 'level' value of a criterion.
+     * @return string
+     */
+    private static function clean_level_label($raw): string {
+        if (!is_scalar($raw)) {
+            return '';
+        }
+        return \core_text::substr(trim((string) $raw), 0, 100);
     }
 
     /**
@@ -502,12 +582,14 @@ final class score_manager {
      * Set each entry's visual and counts flags from the activity's resolved rubric.
      *
      * Matched by normalized name. An entry the rubric doesn't name (a score
-     * entered against an older rubric) is not visual and counts.
+     * entered against an older rubric) is not visual and counts. An assessed
+     * entry whose rubric criterion has written levels also gets the label of
+     * the level its score reached, as an AI score does.
      *
      * @param array[] $entries From validate_criteria().
      * @param \stdClass $instance The presenterai row.
      * @param \context_module $ctx The activity's module context.
-     * @return array[] The entries with 'visual' and 'counts'.
+     * @return array[] The entries with 'visual' and 'counts', and 'level' where there's one.
      */
     private static function apply_rubric_flags(array $entries, \stdClass $instance, \context_module $ctx): array {
         $byname = [];
@@ -519,6 +601,10 @@ final class score_manager {
             $visual = $known !== null && !empty($known['visual']);
             $entries[$i]['visual'] = $visual;
             $entries[$i]['counts'] = rubric_manager::counts($visual, $instance);
+            $label = $known !== null ? rubric_manager::level_label($known, (int) $entry['score'], !empty($entry['assessed'])) : '';
+            if ($label !== '') {
+                $entries[$i]['level'] = $label;
+            }
         }
         return $entries;
     }
@@ -527,7 +613,8 @@ final class score_manager {
      * Clean a criteria list from the scorer into the stored shape.
      *
      * @param array $criteria The list given to save_ai_score().
-     * @return array[] A list of ['name', 'score', 'max_score', 'feedback', 'assessed', 'visual', 'counts'].
+     * @return array[] A list of ['name', 'score', 'max_score', 'feedback', 'assessed', 'visual', 'counts'],
+     *     plus 'level' on an assessed entry that has one.
      */
     private static function clean_ai_criteria(array $criteria): array {
         $entries = [];
@@ -540,7 +627,7 @@ final class score_manager {
                 continue;
             }
             $max = max(1, (int) ($criterion['max_score'] ?? rubric_manager::DEFAULT_MAX_SCORE));
-            $entries[] = [
+            $entry = [
                 'name' => $name,
                 'score' => max(0, min($max, (int) ($criterion['score'] ?? 0))),
                 'max_score' => $max,
@@ -549,6 +636,11 @@ final class score_manager {
                 'visual' => !empty($criterion['visual']),
                 'counts' => ($criterion['counts'] ?? true) !== false,
             ];
+            $level = self::clean_level_label($criterion['level'] ?? null);
+            if ($level !== '' && $entry['assessed']) {
+                $entry['level'] = $level;
+            }
+            $entries[] = $entry;
         }
         if (empty($entries)) {
             throw new \invalid_parameter_exception('A score needs at least one criterion.');

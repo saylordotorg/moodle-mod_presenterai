@@ -394,7 +394,7 @@ final class recording_manager_test extends \advanced_testcase {
         $this->assertArrayNotHasKey(
             'key',
             $target,
-            'The key reached the browser, which is what let Soapbox finalize foreign keys.'
+            'The key reached the browser, which is what let the old speech tool finalize foreign keys.'
         );
         $this->assertStringEndsWith('.webm', (string) $row->storagekey);
         $this->assertSame($target['uploadid'], $row->uploadid);
@@ -721,7 +721,11 @@ final class recording_manager_test extends \advanced_testcase {
         $this->assertNull($row->storagekey);
         $this->assertSame('retention', $row->mediagonereason);
         $this->assertGreaterThan(0, (int) $row->mediadeletedat);
-        $this->assertSame('uploaded', $row->status, 'Status changed on a media delete, which is how Soapbox lost grades (D8).');
+        $this->assertSame(
+            'uploaded',
+            $row->status,
+            'Status changed on a media delete, which is how the old SOLA speech tool lost grades (D8).'
+        );
         $this->assertFalse(
             get_file_storage()->get_file($this->context->id, 'mod_presenterai', 'recording', $rec->id, '/', $key),
             'The row says the media is gone and the file is still stored.'
@@ -850,6 +854,51 @@ final class recording_manager_test extends \advanced_testcase {
         $out = recording_manager::normalise_timeline($many);
         $this->assertCount(recording_manager::MAX_TIMELINE_EVENTS, $out);
         $this->assertSame(1, $out[0]['t'], 'The timeline must be sorted by time before it is cut.');
+    }
+
+    /**
+     * A presigned S3 upload always signs its length, so a learner can't park gigabytes in the bucket.
+     *
+     * With no size declared the PUT used to be signed without Content-Length,
+     * so the one URL accepted an object of any size S3 takes (5 GB) until
+     * finalize or the sweep found it.
+     *
+     * @return void
+     */
+    public function test_s3_upload_without_a_size_is_refused(): void {
+        set_config('s3key', 'AKIAIOSFODNN7EXAMPLE', 'mod_presenterai');
+        set_config('s3secret', 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', 'mod_presenterai');
+        set_config('s3bucket', 'presenterai-test', 'mod_presenterai');
+        set_config('s3region', 'us-east-1', 'mod_presenterai');
+
+        $gen = $this->getDataGenerator()->get_plugin_generator('mod_presenterai');
+        $rec = $gen->create_recording([
+            'presenteraiid' => $this->instance->id,
+            'userid' => $this->user->id,
+            'backend' => 's3',
+            'status' => recording_manager::STATUS_UPLOADING,
+            'attemptnumber' => 0,
+        ]);
+
+        foreach ([0, -1] as $size) {
+            $this->assert_refused(
+                'error:uploadsize',
+                fn() => recording_manager::start_upload(
+                    $rec,
+                    $this->instance,
+                    $this->course,
+                    $this->context,
+                    'recording',
+                    'webm',
+                    $size
+                ),
+                'An S3 upload was signed with no length (' . $size . ').'
+            );
+        }
+
+        $target = recording_manager::start_upload($rec, $this->instance, $this->course, $this->context, 'recording', 'webm', 1000);
+        $this->assertSame('PUT', $target['method']);
+        $this->assertStringContainsString('X-Amz-SignedHeaders=content-length%3Bhost', $target['url']);
     }
 
     /**

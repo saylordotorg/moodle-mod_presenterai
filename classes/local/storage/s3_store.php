@@ -655,7 +655,7 @@ class s3_store implements store_interface {
      * The recording shape is byte-identical to soapbox_storage::make_object_key()
      * (prefix/courseid/userid/token.ext), and decks and frame sheets keep their
      * extra segment under the same learner path. That is not nostalgia: the
-     * Soapbox migration carries keys across unchanged, and owns() matches on
+     * old SOLA speech tool migration carries keys across unchanged, and owns() matches on
      * prefix/courseid/userid/, so a key built any other way is rejected as
      * foreign by the check that protects one learner's media from another.
      *
@@ -717,7 +717,7 @@ class s3_store implements store_interface {
      * Where requests go, and how much of the path the bucket occupies.
      *
      * With no endpoint override this is AWS virtual-hosted style, exactly as the
-     * source hard-coded it, so existing Saylor keys sign to the same URLs they
+     * source hard-coded it, so existing keys sign to the same URLs they
      * signed before the port.
      *
      * With an override the host comes from the setting. Path style then puts the
@@ -774,8 +774,8 @@ class s3_store implements store_interface {
      * Whether the bucket goes in the path rather than the host.
      *
      * Only honoured alongside an endpoint override. On AWS the host carries the
-     * bucket, so respecting this flag there would silently change every URL the
-     * Saylor bucket has ever been addressed by, which is the one thing this port
+     * bucket, so respecting this flag there would silently change every URL an
+     * existing bucket has ever been addressed by, which is the one thing this port
      * is not allowed to do.
      *
      * @return bool
@@ -796,7 +796,7 @@ class s3_store implements store_interface {
     /**
      * A prefix setting as the store uses it: the default when empty, never a leading slash, one trailing slash.
      *
-     * Public so the Soapbox importer compares a prefix exactly as this store would read it.
+     * Public so the old SOLA speech tool importer compares a prefix exactly as this store would read it.
      *
      * @param string $value The prefix setting, already trimmed.
      * @return string

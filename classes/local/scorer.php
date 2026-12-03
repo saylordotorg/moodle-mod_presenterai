@@ -211,6 +211,9 @@ final class scorer {
             'slides' => (string) $slides['text'],
             'visualblock' => $visualblock,
             'wantsummary' => $evidenceok && $visualblock !== '',
+            'sources' => sources::parse($instance->sources ?? null),
+            'minsources' => sources::required($instance),
+            'previous' => self::previous($rec, $instance),
         ]);
 
         $client = route_resolver::client_for(route_resolver::PURPOSE_SCORE);
@@ -246,6 +249,10 @@ final class scorer {
         if (empty($criteria)) {
             throw new ai_exception('bad_response', false, 'The scoring response named no rubric criterion.');
         }
+        // A spoken criterion the reply left out is not assessed, so leaving one
+        // out shrinks the denominator no more than marking it not assessed does,
+        // and the guard below counts it (0.8.3).
+        $criteria = self::fill_missing($criteria, $prompted);
         if (!self::enough_spoken_assessed($criteria)) {
             // Most likely the learner's own words told the model to drop their
             // weak criteria from the denominator. A teacher can grade it by hand.
@@ -291,6 +298,25 @@ final class scorer {
             $summaryout === null ? null : (string) $summaryout,
             (string) ($out['visualstatus'] ?? '')
         );
+    }
+
+    /**
+     * The learner's own previous released score at this activity, for the prompt (0.8.0, D33), or null.
+     *
+     * Nothing is passed when the gradebook hides the learner's grade from
+     * them, for the same reason a held score isn't: the new feedback mustn't
+     * tell them a result the course is holding back.
+     *
+     * @param \stdClass $rec The recording row being scored.
+     * @param \stdClass $instance The presenterai row.
+     * @return array|null ['pct' => float, 'tips' => string[]], or null.
+     */
+    public static function previous(\stdClass $rec, \stdClass $instance): ?array {
+        $previous = score_manager::previous_released($rec);
+        if ($previous === null || gradebook::hidden_from($instance, (int) $rec->userid)) {
+            return null;
+        }
+        return ['pct' => $previous['pct'], 'tips' => $previous['tips']];
     }
 
     /**
@@ -349,6 +375,43 @@ final class scorer {
     }
 
     /**
+     * Add every prompted spoken criterion the reply left out, as not assessed with a score of 0.
+     *
+     * The assessed only denominator means a criterion missing from the reply
+     * leaves rawmax just as an unassessed one does. Without this, a learner who
+     * tells the model, in their talk or on a slide, to return only the
+     * criterion they did best on would get full marks on that one criterion,
+     * because enough_spoken_assessed() only counted what came back. Visual
+     * criteria are left as they are: an absent visual criterion already means
+     * not assessed (D23).
+     *
+     * @param array $criteria The allowlisted criteria, as allowlist() returns them.
+     * @param array $prompted normalized name => resolved rubric criterion, for those in the prompt.
+     * @return array[] $criteria, then the missing spoken criteria in rubric order.
+     */
+    public static function fill_missing(array $criteria, array $prompted): array {
+        $returned = [];
+        foreach ($criteria as $criterion) {
+            $returned[rubric_manager::normalise_name((string) $criterion['name'])] = true;
+        }
+        foreach ($prompted as $key => $def) {
+            if (!empty($def['visual']) || isset($returned[$key])) {
+                continue;
+            }
+            $criteria[] = [
+                'name' => (string) $def['name'],
+                'score' => 0,
+                'max_score' => max(1, (int) $def['max_score']),
+                'feedback' => '',
+                'assessed' => false,
+                'visual' => false,
+                'counts' => !empty($def['counts']),
+            ];
+        }
+        return array_values($criteria);
+    }
+
+    /**
      * A learner facing string from the model, trimmed, with escaped quotes undone.
      *
      * Now and then the model escapes a quote twice inside its JSON, so after
@@ -395,9 +458,12 @@ final class scorer {
     /**
      * Re-apply the allowlist and the rubric's maxima and flags to the pipeline's output.
      *
+     * A criterion with written levels also gets 'level', the label of the
+     * level its score reached, when it was assessed with a score of 1 to 5.
+     *
      * @param array $criteria The criteria visual_pipeline::finalise() returned.
      * @param array $prompted normalized name => resolved rubric criterion.
-     * @return array[] The stored shape.
+     * @return array[] The stored shape, with 'level' where there's one to name.
      */
     private static function reapply_rubric(array $criteria, array $prompted): array {
         $out = [];
@@ -411,15 +477,23 @@ final class scorer {
             }
             $def = $prompted[$key];
             $max = max(1, (int) $def['max_score']);
+            $score = max(0, min($max, (int) ($entry['score'] ?? 0)));
+            $assessed = ($entry['assessed'] ?? false) === true;
             $out[$key] = [
                 'name' => (string) $def['name'],
-                'score' => max(0, min($max, (int) ($entry['score'] ?? 0))),
+                'score' => $score,
                 'max_score' => $max,
                 'feedback' => is_scalar($entry['feedback'] ?? null) ? (string) $entry['feedback'] : '',
-                'assessed' => ($entry['assessed'] ?? false) === true,
+                'assessed' => $assessed,
                 'visual' => !empty($def['visual']),
                 'counts' => !empty($def['counts']),
             ];
+            // The label of the level reached, from the rubric and never from the
+            // model, so the score row still names it if the rubric changes later.
+            $label = rubric_manager::level_label($def, $score, $assessed);
+            if ($label !== '') {
+                $out[$key]['level'] = $label;
+            }
         }
         return array_values($out);
     }

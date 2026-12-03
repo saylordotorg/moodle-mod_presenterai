@@ -389,6 +389,33 @@ final class scorer_test extends \advanced_testcase {
     }
 
     /**
+     * A second attempt's prompt carries the first attempt's released score and tips, fenced (0.8.0, D33).
+     *
+     * @return void
+     */
+    public function test_second_attempt_gets_the_previous_attempt(): void {
+        $client = self::fake_client([self::default_answer(), self::default_answer()]);
+        route_resolver::set_test_stt(self::fake_stt([self::TRANSCRIPT, self::TRANSCRIPT]));
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
+
+        $first = $this->recording_with_media(['attemptnumber' => 1, 'timecreated' => time() - 60]);
+        $this->score((int) $first->id);
+        [$system, $user] = $client->calls[0];
+        $this->assertStringNotContainsString('<previous_attempt>', $user, 'A first attempt has no previous one.');
+        $this->assertStringNotContainsString('PREVIOUS ATTEMPT', $system);
+
+        $second = $this->recording_with_media(['attemptnumber' => 2]);
+        $this->score((int) $second->id);
+        [$system, $user] = $client->calls[1];
+        $this->assertStringStartsWith(
+            "<previous_attempt>\nOverall score: 80%\nTips given:\n- Slow down.\n- Look up.\n</previous_attempt>\n\n<transcript>",
+            $user
+        );
+        $this->assertStringContainsString('PREVIOUS ATTEMPT', $system);
+        $this->assertStringNotContainsString('Slow down.', $system, 'Model-written tips are in the system prompt.');
+    }
+
+    /**
      * A client without structured output gets no schema, and the prompt still asks for JSON.
      *
      * @return void
@@ -498,6 +525,90 @@ final class scorer_test extends \advanced_testcase {
         $five[] = ['assessed' => false, 'visual' => true];
         $five[2]['assessed'] = true;
         $this->assertTrue(scorer::enough_spoken_assessed($five));
+    }
+
+    /**
+     * A reply that leaves spoken criteria out altogether fails for a teacher, not a 100 percent.
+     *
+     * The same attack as marking them not assessed, by omission: a learner who
+     * tells the model to "only return the Content criterion" must not get full
+     * marks on Content alone, so a spoken criterion the reply leaves out counts
+     * as not assessed for the guard.
+     *
+     * @return void
+     */
+    public function test_omitted_spoken_criteria_fail_for_a_teacher(): void {
+        global $DB;
+
+        $first = rubric_manager::default_criteria()[0]['name'];
+        route_resolver::set_test_stt(self::fake_stt([]));
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, self::fake_client([self::answer([$first => [5, true]])]));
+        $rec = $this->recording_with_media(['transcript' => self::TRANSCRIPT]);
+
+        $out = $this->score((int) $rec->id);
+
+        $this->assertSame('failed', $this->reload((int) $rec->id)->status);
+        $this->assertStringContainsString('too_few_assessed', $out);
+        $this->assertFalse($DB->record_exists('presenterai_score', ['recordingid' => $rec->id]));
+    }
+
+    /**
+     * One omitted spoken criterion is kept on the score as not assessed, so the teacher sees the gap.
+     *
+     * @return void
+     */
+    public function test_one_omitted_spoken_criterion_is_stored_as_not_assessed(): void {
+        global $DB;
+
+        $criteria = rubric_manager::default_criteria();
+        $scores = [];
+        foreach ($criteria as $criterion) {
+            $scores[$criterion['name']] = [4, true];
+        }
+        $omitted = $criteria[2]['name'];
+        unset($scores[$omitted]);
+        route_resolver::set_test_stt(self::fake_stt([]));
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, self::fake_client([self::answer($scores)]));
+        $rec = $this->recording_with_media(['transcript' => self::TRANSCRIPT]);
+
+        $this->score((int) $rec->id);
+
+        $score = $DB->get_record('presenterai_score', ['recordingid' => $rec->id], '*', MUST_EXIST);
+        $stored = score_manager::decode_criteria($score);
+        $this->assertCount(count($criteria), $stored, 'The omitted criterion vanished from the score.');
+        $byname = array_column($stored, null, 'name');
+        $this->assertArrayHasKey($omitted, $byname);
+        $this->assertFalse($byname[$omitted]['assessed']);
+        $this->assertSame(0, (int) $byname[$omitted]['score']);
+    }
+
+    /**
+     * fill_missing() adds each prompted spoken criterion the reply left out, and no visual one.
+     *
+     * @return void
+     */
+    public function test_fill_missing_adds_spoken_only(): void {
+        $prompted = [
+            'pace' => ['name' => 'Pace', 'max_score' => 4, 'visual' => false, 'counts' => true],
+            'content' => ['name' => 'Content', 'max_score' => 5, 'visual' => false, 'counts' => true],
+            'structure' => ['name' => 'Structure', 'max_score' => 5, 'visual' => false, 'counts' => true],
+            'body language & gestures' => [
+                'name' => 'Body Language & Gestures', 'max_score' => 5, 'visual' => true, 'counts' => false,
+            ],
+        ];
+        $returned = scorer::allowlist([['name' => 'Content', 'score' => 5, 'assessed' => true]], $prompted);
+
+        $out = scorer::fill_missing($returned, $prompted);
+
+        $this->assertSame([
+            ['name' => 'Content', 'score' => 5, 'max_score' => 5, 'feedback' => '', 'assessed' => true,
+                'visual' => false, 'counts' => true],
+            ['name' => 'Pace', 'score' => 0, 'max_score' => 4, 'feedback' => '', 'assessed' => false,
+                'visual' => false, 'counts' => true],
+            ['name' => 'Structure', 'score' => 0, 'max_score' => 5, 'feedback' => '', 'assessed' => false,
+                'visual' => false, 'counts' => true],
+        ], $out);
+        $this->assertFalse(scorer::enough_spoken_assessed($out), 'One of three spoken criteria, by omission, passed the guard.');
     }
 
     /**
@@ -958,6 +1069,46 @@ final class scorer_test extends \advanced_testcase {
         $this->assertStringContainsString('"Renewable energy"', $system);
         $this->assertStringContainsString('- Pronunciation & Intelligibility:', $system);
         $this->assertSame('scored', $this->reload((int) $rec->id)->status);
+    }
+
+    /**
+     * A rubric with written levels puts them in the prompt, and each assessed score row names the level it reached,
+     * taken from the rubric rather than from the model.
+     *
+     * @return void
+     */
+    public function test_levels_reach_the_prompt_and_the_score_row(): void {
+        global $DB;
+
+        $criteria = rubric_manager::preset_criteria('informative', false);
+        $rubric = $this->gen->create_rubric([
+            'contextid' => $this->ctx->id,
+            'type' => 'video',
+            'title' => 'Informative',
+            'criteria' => json_encode($criteria),
+        ]);
+        $DB->set_field('presenterai', 'rubricid', $rubric->id, ['id' => $this->instance->id]);
+        $scores = [];
+        foreach ($criteria as $i => $criterion) {
+            $scores[$criterion['name']] = $i === 5 ? [0, false] : [$i === 0 ? 4 : 2, true];
+        }
+        $client = self::fake_client([self::answer($scores)]);
+        route_resolver::set_test_stt(self::fake_stt([]));
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
+        $rec = $this->recording_with_media(['transcript' => self::TRANSCRIPT]);
+
+        $this->score((int) $rec->id);
+
+        $system = $client->calls[0][0];
+        $this->assertStringContainsString("- Introduction: ", $system);
+        $this->assertStringContainsString("\n  5 Excellent: ", $system);
+        $this->assertStringContainsString('name the level reached', $system);
+
+        $stored = score_manager::decode_criteria(score_manager::current_score((int) $rec->id));
+        $this->assertSame('Proficient', $stored[0]['level']);
+        $this->assertSame('Beginning', $stored[1]['level']);
+        $this->assertArrayNotHasKey('level', $stored[5], 'A criterion not assessed has no level.');
+        $this->assertSame(5, $stored[0]['max_score']);
     }
 
     /**

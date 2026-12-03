@@ -22,7 +22,8 @@ namespace mod_presenterai\local;
  * A port of the prompt in SOLA's score_speech (classes/external/score_speech.php:108-262):
  * a supportive coach reading a speech to text transcript, the speaking level's
  * coaching register, the presentation type, the topic and timing, the rule
- * that a self paced learner with no instructor needs concrete actions, the
+ * that a self paced learner with no instructor needs concrete actions (since
+ * 0.8.0 part of the evidence and next steps rule), the
  * rubric lines, and the slides and the transcript.
  *
  * The transcript and the slide text are the learner's own words, so they are
@@ -45,6 +46,16 @@ namespace mod_presenterai\local;
  * strict mode refuses a property that's in one and not the other; the empty
  * string is how a model declines.
  *
+ * Since 0.8.0 every prompt also says three things whatever the rubric: judge
+ * the substance of the talk (a clear point, supported, soundly reasoned) in
+ * the content criterion; cite a few of the learner's words or name the moment
+ * in each criterion's feedback and end it with one next step; and never mark
+ * down an accent, a dialect or non-native grammar, outside a criterion that
+ * assesses language accuracy (D32). When the learner has a previous released
+ * score at the activity, its percentage and tips go in the user message,
+ * fenced like the transcript, so the overall comment can say what improved
+ * (D33).
+ *
  * @package    mod_presenterai
  * @copyright  2026 Saylor Academy
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
@@ -59,6 +70,12 @@ final class scoring_prompt {
     /** @var int Most topic title characters put in the prompt. */
     public const MAX_TOPIC_CHARS = 300;
 
+    /** @var int Most tips from the previous attempt put in the prompt. */
+    public const MAX_PREVIOUS_TIPS = 3;
+
+    /** @var int Most characters of each previous tip put in the prompt. */
+    public const MAX_PREVIOUS_TIP_CHARS = 400;
+
     /** @var string The schema's name, for the clients that send one. */
     public const SCHEMA_NAME = 'presentation_feedback';
 
@@ -67,9 +84,9 @@ final class scoring_prompt {
      *
      * @param array $p Inputs:
      *                 - transcript string
-     *                 - criteria array[] of ['name', 'description', 'max_score'], already filtered
+     *                 - criteria array[] of ['name', 'description', 'max_score'], plus 'levels' where written, already filtered
      *                 - level string, one of rubric_manager::LEVELS
-     *                 - ptype string, 'informative' or 'persuasive'
+     *                 - ptype string, one of instance_manager::PTYPES
      *                 - topictitle string
      *                 - minseconds int, the shortest length the activity allows, 0 for none
      *                 - maxseconds int, the longest length the activity allows, 0 for none
@@ -77,6 +94,10 @@ final class scoring_prompt {
      *                 - slides string, the slide context, may be ''
      *                 - visualblock string, may be ''
      *                 - wantsummary bool, whether to ask for visual_summary
+     *                 - sources string[], the sources the learner was given to cite, may be empty
+     *                 - minsources int, how many of them the learner must cite, 0 for no minimum
+     *                 - previous array|null, the learner's own previous released score at this activity:
+     *                   ['pct' => float, 'tips' => string[]], or null for none (0.8.0)
      * @return array ['system' => string, 'user' => string (the fenced slides and transcript, then the request),
      *     'schema' => ['name' => string, 'schema' => array]]
      */
@@ -90,6 +111,9 @@ final class scoring_prompt {
         $slides = trim((string) ($p['slides'] ?? ''));
         $visualblock = trim((string) ($p['visualblock'] ?? ''));
         $wantsummary = !empty($p['wantsummary']);
+        $sourcelist = array_values(array_filter(array_map('strval', (array) ($p['sources'] ?? [])), 'strlen'));
+        $minsources = max(0, min((int) ($p['minsources'] ?? 0), count($sourcelist)));
+        $previous = self::previous_block($p['previous'] ?? null);
 
         $context = rubric_manager::preset_hint((string) ($p['level'] ?? ''));
         if ($topic !== '') {
@@ -117,16 +141,34 @@ final class scoring_prompt {
             $user .= "<slides>\n" . self::fence(\core_text::substr($slides, 0, self::MAX_SLIDES_CHARS)) . "\n</slides>\n\n";
             $context .= ' ' . prompt_text::get('prompt:scoring_slides');
         }
+        if ($previous !== '') {
+            $user .= "<previous_attempt>\n" . self::fence($previous) . "\n</previous_attempt>\n\n";
+        }
         $user .= "<transcript>\n" . self::fence($transcript) . "\n</transcript>\n\n" . self::user_message();
 
         $datarule = "\n\n" . prompt_text::get($slides !== '' ? 'prompt:scoring_dataruleslides' : 'prompt:scoring_datarule');
 
         $rubriclines = [];
+        $haslevels = false;
         foreach ($criteria as $criterion) {
             $name = (string) ($criterion['name'] ?? '');
             $description = (string) ($criterion['description'] ?? '');
             $max = max(1, (int) ($criterion['max_score'] ?? rubric_manager::DEFAULT_MAX_SCORE));
             $rubriclines[] = "- {$name}: {$description} (0-{$max})";
+            // Written levels go under their criterion, one line each, highest first.
+            $levels = rubric_manager::normalise_levels($criterion['levels'] ?? null);
+            if ($levels !== null) {
+                $haslevels = true;
+                foreach ($levels as $level) {
+                    $text = $level['description'] !== '' ? ': ' . $level['description'] : '';
+                    $rubriclines[] = "  {$level['score']} {$level['label']}{$text}";
+                }
+            }
+        }
+        // Only a rubric with levels gets the sentence about choosing one, so a
+        // rubric without them is sent exactly the prompt it was before 0.6.0.
+        if ($haslevels) {
+            $rubriclines[] = "\n" . prompt_text::get('prompt:scoring_levels');
         }
 
         $shape = '{"criteria":[{"name":"...","score":3,"feedback":"...","assessed":true}], '
@@ -136,14 +178,21 @@ final class scoring_prompt {
         }
         $shape .= '}';
 
-        $noinstructor = "\n\n" . prompt_text::get('prompt:scoring_noinstructor');
+        // Every rubric, whatever its criteria (0.8.0, D32). The actionable rule
+        // took in the old self-paced (no instructor) rule, so there's one rule
+        // about evidence and next steps, not two that overlap.
+        $quality = "\n\n" . prompt_text::get('prompt:scoring_actionable')
+            . "\n\n" . prompt_text::get('prompt:scoring_substance')
+            . "\n\n" . prompt_text::get('prompt:scoring_fairness');
 
         $system = prompt_text::get('prompt:scoring_system', $context)
             . "\n"
             . $shape
-            . $noinstructor
+            . $quality
             . "\n\n" . prompt_text::get('prompt:scoring_rubricheading') . "\n" . implode("\n", $rubriclines)
+            . self::sources_block($sourcelist, $minsources)
             . ($visualblock !== '' ? "\n\n" . $visualblock : '')
+            . ($previous !== '' ? "\n\n" . prompt_text::get('prompt:scoring_previous') : '')
             . $datarule;
 
         return [
@@ -151,6 +200,66 @@ final class scoring_prompt {
             'user' => $user,
             'schema' => ['name' => self::SCHEMA_NAME, 'schema' => self::schema($wantsummary)],
         ];
+    }
+
+    /**
+     * The assigned sources section of the system prompt (0.7.0), or '' when
+     * the activity gives none, so an activity without them is sent exactly the
+     * prompt it was before.
+     *
+     * The list is the teacher's, not the learner's, so it goes in the system
+     * prompt rather than the fenced user message.
+     *
+     * @param string[] $sources The sources, one per entry.
+     * @param int $min How many the learner must cite, already capped at the list's length.
+     * @return string
+     */
+    public static function sources_block(array $sources, int $min): string {
+        if (empty($sources)) {
+            return '';
+        }
+        $lines = [];
+        foreach (array_values($sources) as $i => $source) {
+            $lines[] = ($i + 1) . '. ' . $source;
+        }
+        $rule = $min > 0
+            ? prompt_text::get('prompt:scoring_sources_min', (object) ['min' => $min, 'count' => count($sources)])
+            : prompt_text::get('prompt:scoring_sources');
+        return "\n\n" . prompt_text::get('prompt:scoring_sourcesheading') . "\n" . implode("\n", $lines) . "\n" . $rule;
+    }
+
+    /**
+     * The previous attempt's text for the fenced <previous_attempt> block (0.8.0, D33), or '' for none.
+     *
+     * It's the learner's own previous released score at the same activity:
+     * its percentage and up to three of its tips. The tips were written by a
+     * model from that attempt's transcript, so they go in the user message,
+     * fenced and named as data, never in the system prompt.
+     *
+     * @param mixed $previous ['pct' => float, 'tips' => string[]], or null.
+     * @return string
+     */
+    public static function previous_block($previous): string {
+        if (!is_array($previous) || !isset($previous['pct']) || !is_numeric($previous['pct'])) {
+            return '';
+        }
+        $pct = round((float) $previous['pct'], 1);
+        $lines = [prompt_text::get('prompt:scoring_previousscore', (string) ($pct == (int) $pct ? (int) $pct : $pct))];
+        $tips = [];
+        foreach ((array) ($previous['tips'] ?? []) as $tip) {
+            $tip = is_scalar($tip) ? trim(preg_replace('/\s+/u', ' ', (string) $tip)) : '';
+            if ($tip !== '') {
+                $tips[] = '- ' . \core_text::substr($tip, 0, self::MAX_PREVIOUS_TIP_CHARS);
+            }
+            if (count($tips) >= self::MAX_PREVIOUS_TIPS) {
+                break;
+            }
+        }
+        if (!empty($tips)) {
+            $lines[] = prompt_text::get('prompt:scoring_previoustips');
+            array_push($lines, ...$tips);
+        }
+        return implode("\n", $lines);
     }
 
     /**
@@ -170,7 +279,7 @@ final class scoring_prompt {
      * @return string
      */
     public static function fence(string $text): string {
-        return (string) preg_replace('~<(/?)\s*(transcript|slides)\b~i', '<$1-$2', $text);
+        return (string) preg_replace('~<(/?)\s*(transcript|slides|previous_attempt)\b~i', '<$1-$2', $text);
     }
 
     /**
@@ -213,7 +322,9 @@ final class scoring_prompt {
     /**
      * What a presentation type asks the coach to weight, from SOLA's score_speech::mode_hint().
      *
-     * @param string $ptype 'informative' or 'persuasive'.
+     * Practice and entertain are 0.6.0's, and have no counterpart in SOLA.
+     *
+     * @param string $ptype One of instance_manager::PTYPES.
      * @return string A sentence with a leading space, or '' for anything else.
      */
     public static function ptype_hint(string $ptype): string {
@@ -222,6 +333,10 @@ final class scoring_prompt {
                 return ' ' . prompt_text::get('prompt:ptype_persuasive');
             case 'informative':
                 return ' ' . prompt_text::get('prompt:ptype_informative');
+            case 'practice':
+                return ' ' . prompt_text::get('prompt:ptype_practice');
+            case 'entertain':
+                return ' ' . prompt_text::get('prompt:ptype_entertain');
             default:
                 return '';
         }

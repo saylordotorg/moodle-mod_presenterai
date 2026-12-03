@@ -100,7 +100,7 @@ final class attempt_row {
         $deletedat = (int) ($rec->mediadeletedat ?? 0);
         if ($deletedat <= 0) {
             // A row that lost its media before anything recorded when, which is
-            // what a Soapbox migration produces (DECISIONS.md D8).
+            // what an old SOLA speech tool migration produces (DECISIONS.md D8).
             return ['key' => 'attempt_deleted', 'a' => null];
         }
 
@@ -121,7 +121,7 @@ final class attempt_row {
      * Whether a row never received its bytes, so there's no media for it to have lost.
      *
      * An uploading row never did, and neither does an abandoned one that records no deletion. An abandoned row
-     * that does record one, a date in mediadeletedat or a reason in mediagonereason, is a migrated Soapbox
+     * that does record one, a date in mediadeletedat or a reason in mediagonereason, is a migrated old SOLA speech tool
      * attempt whose media expired before it was scored. It did upload, SOLA deleted the video, and the importer
      * stores such an attempt as abandoned on purpose (IMPLEMENTATION-PLAN 7.4), so it reads as deleted rather
      * than as "not uploaded". Nothing here writes either column on an abandoned row: drop_media() needs media
@@ -262,6 +262,8 @@ final class attempt_row {
             // percentage and shows an empty cell rather than 0%.
             'hasscore' => $score !== null && $score->overallpct !== null,
             'score' => ($score !== null && $score->overallpct !== null) ? format_float((float) $score->overallpct, 2) . '%' : '',
+            // The same percentage as a number, for the progress summary (0.8.0), or null.
+            'scorepct' => ($score !== null && $score->overallpct !== null) ? (float) $score->overallpct : null,
             'hasfeedback' => $feedback !== null,
             'feedback' => $feedback ?? self::empty_feedback(),
             'feedbackaria' => get_string('feedback_toggle_aria', 'mod_presenterai', $recorded),
@@ -282,7 +284,7 @@ final class attempt_row {
      * hole.
      *
      * @param \stdClass $score A presenterai_score row.
-     * @return array ['criteria' => list of ['name', 'scoretext', 'feedback', 'notcounted'], 'overall' => HTML,
+     * @return array ['criteria' => list of ['name', 'scoretext', 'level', 'feedback', 'notcounted'], 'overall' => HTML,
      *     'hastips', 'tips', 'hasvisual', 'visualstatus', 'visualheading', 'visualnote', 'visualtext']
      */
     private static function feedback(\stdClass $score): array {
@@ -291,14 +293,20 @@ final class attempt_row {
         foreach (score_manager::decode_criteria($score) as $i => $criterion) {
             $assessed = !empty($criterion['assessed']) && $criterion['score'] !== null;
             $counts = array_key_exists('counts', $criterion) ? $criterion['counts'] : ($flags[$i]['counts'] ?? true);
+            $level = $assessed ? (string) ($criterion['level'] ?? '') : '';
+            $scorea = (object) [
+                'score' => (int) $criterion['score'],
+                'max' => (int) $criterion['max_score'],
+                'level' => $level,
+            ];
+            // Reads "4 of 5, Proficient" when the score row names the level it reached (0.6.0).
+            $scorekey = $level !== '' ? 'feedback_criterion_level' : 'feedback_criterion_score';
             $criteria[] = [
                 'name' => format_string((string) $criterion['name']),
                 'scoretext' => $assessed
-                    ? get_string('feedback_criterion_score', 'mod_presenterai', (object) [
-                        'score' => (int) $criterion['score'],
-                        'max' => (int) $criterion['max_score'],
-                    ])
+                    ? get_string($scorekey, 'mod_presenterai', $scorea)
                     : get_string('feedback_notassessed', 'mod_presenterai'),
+                'level' => $level,
                 'feedback' => trim((string) ($criterion['feedback'] ?? '')),
                 'notcounted' => $counts === false,
             ];

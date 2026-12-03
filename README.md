@@ -2,9 +2,71 @@
 
 An activity module in which a learner records a video or audio presentation in the browser, optionally presents a PDF slide deck while speaking, and receives a transcript, a rubric score and written per criterion feedback.
 
-> **Status: v0.5.2 (beta).** It's ready to try on a test or staging site. It isn't in the Moodle plugins directory yet, and it's English only for now. 0.5.0 added the importer for SOLA's Soapbox feature (a command line tool, see [the runbook](docs/MIGRATION-RUNBOOK.md)). 0.5.1 stores the S3 secret encrypted. 0.5.2 answers the Moodle plugins directory review: a LICENSE file, explicit capability checks, stricter parameter types and database calls, and the model prompts and rubric defaults read through Moodle's string API. Releases, each with a ZIP and notes, are on the [releases page](https://github.com/saylordotorg/moodle-mod_presenterai/releases).
+> **Status: v0.8.3 (beta).** It's ready to try on a test or staging site. It isn't in the Moodle plugins directory yet, and it's English only for now. 0.5.0 added the importer for SOLA's old speech tool (a command line tool, see [the runbook](docs/MIGRATION-RUNBOOK.md)). 0.5.1 stores the S3 secret encrypted. 0.5.2 answers the Moodle plugins directory review: a LICENSE file, explicit capability checks, stricter parameter types and database calls, and the model prompts and rubric defaults read through Moodle's string API. 0.5.3 keeps developer-only files out of the release ZIP and takes a developer's local paths out of the design docs. Releases, each with a ZIP and notes, are on the [releases page](https://github.com/saylordotorg/moodle-mod_presenterai/releases).
 
-## What's new in 0.5.2
+## What's new in 0.8.3
+
+Security hardening from a red-team review, and corrections to these docs. No new table, column or setting, and nothing a learner or teacher sees changes unless something tries to game the score.
+
+- **Leaving a criterion out of the AI's answer no longer raises the score.** The score counts only the criteria the AI assessed, and an attempt already went to a teacher when the AI marked more than half of the spoken criteria "not assessed". But a criterion missing from the answer altogether wasn't counted at all, so a learner who talked the AI into returning only the criterion they did best on could get 100 percent. Now a spoken criterion the AI leaves out counts as not assessed: it's shown on the score with no mark, and if more than half are missing the attempt goes to a teacher to grade. DECISIONS.md D35.
+- **An S3 upload always has a size limit.** The browser always says how large a recording, audio track, frame sheet or deck is, and the presigned upload is signed for that size. A request that gave no size used to get an upload URL with no limit, which could have put an object of up to 5 GB in the bucket until the attempt was cleaned up. It's now refused.
+- **The docs say what the plugin does.** This README and the plugins directory listing said every AI call came "with a CSV export and an optional monthly spend cap". Neither exists. The spend per learner is on the Submissions page, and AI calls are limited per learner per hour (scoring 20, transcription 12 per 10 minutes, image analysis 10 per 10 minutes); there's no site-wide cap on spend. The CI line under Contributing now names the Moodle versions CI really runs.
+
+## What's new in 0.8.2
+
+- **Accented English is transcribed as English.** Transcription is now told the language learners speak, from a new setting, Speech language (default en). Before, the service guessed the language, and in a test on our dev site it heard English read with Nigerian, Arabic and Spanish accents as Telugu, Arabic and Spanish, so those learners would have got no score or a much lower one. With the language set, the same speech in six accents (US, Indian, Mandarin, Nigerian, Spanish, Arabic) transcribed correctly and scored 33 or 34 of 35 every time. DECISIONS.md D34.
+
+## What's new in 0.8.1
+
+- **An honest wait.** While an attempt is being scored, the learner page now says "Scoring, usually 2 to 5 minutes. This page updates by itself." It used to promise about 2 minutes. Measured on our dev site: a 3 minute speech is scored in about 1.5 to 4 minutes after it's submitted, made up of the wait for the next cron run, transcription and the AI's scoring. A site whose cron runs less often than every minute or two, or whose transcription is slower, will take longer.
+
+## What's new in 0.8.0
+
+Feedback quality, from a speaking SME's review. No new table, column or setting, and the model's JSON answer is the same shape.
+
+- **Substance, not only delivery.** Every scoring prompt, whatever the rubric, now asks whether the talk has a clear main point or claim, whether it's supported with evidence and reasoning, whether the reasoning holds, and for a persuasive talk how convincing it is. That counts in the rubric's content criterion; no criterion is added. The built-in "Content & Relevance" criterion now reads "A clear main point that stays on topic, supported and developed with evidence and reasoning." Rubrics already saved keep their own wording.
+- **Feedback you can act on.** Each criterion's feedback quotes a few of the learner's own words, or names the moment, and ends with one specific next step, in two or three sentences; the overall comment is two to four sentences. The three tips are concrete actions, the one that would raise the score most first.
+- **Fair to every speaker.** The rule against marking down an accent used to apply to ESL Beginner only. Every rubric now says: never lower a score for an accent, regional or non-native pronunciation, a dialect or non-native grammar, unless a criterion explicitly assesses language accuracy, and then judge only clarity and errors that block the meaning. An odd word in the transcript is treated as a speech-to-text error, not the speaker's. DECISIONS.md D32.
+- **Progress across attempts.** With two or more scored attempts, the learner page shows "Your progress": where the score started and where it is now, and a table of each attempt's score and the change since the one before. A score held for review or hidden in the gradebook isn't shown.
+- **Feedback that remembers the last attempt.** When a learner tries again, the scoring prompt includes their own previous released score and its tips, and the overall comment says what improved and what still needs work. It's only ever the same learner's own attempt at the same activity. DECISIONS.md D33, and the privacy metadata lists it.
+
+## What was new in 0.7.0 to 0.7.2
+
+Sources learners must cite. A new Sources section in the activity settings takes a list of sources, one full citation per line (up to 10), and how many of them a learner must cite, for example 3 of 4. Learners see the list as a "Read your sources" step before they record. The AI is told the list and only credits a source from it that the learner cites aloud with its author or organization and its year; a source mentioned without its year, or one that isn't on the list, doesn't count toward the minimum. A fixed list keeps scoring fair for an introductory course: the AI can't check that a source a learner found on their own is real, but it can check a citation against the list. Two new columns (`presenterai.sources`, `presenterai.minsources`); an activity with no sources is scored exactly as before. 0.7.1 makes the sources' web addresses into links itself, so they work on a site with the URL-to-link filter turned off. 0.7.2 keeps the camera box at its full 16:9 size before recording starts; it showed at half height until the camera turned on.
+
+## What was new in 0.6.1
+
+Wording only. The two built-in speech presets are now called "Public speaking: informative" and "Public speaking: persuasive", and the plugin's text, comments and docs no longer name any one institution. Nothing about how the plugin works changes: no code path, no table, no setting. Activities keep their stored preset keys (`informative`, `persuasive`), so existing activities and their rubrics are untouched.
+
+## What was new in 0.6.0
+
+Rubric levels and a simpler page for course designers and learners. One new nullable column (`presenterai.preset`); every activity made before 0.6.0 keeps the rubric it had.
+
+- **Rubric levels.** A criterion can carry five written levels, 5 Excellent, 4 Proficient, 3 Developing, 2 Beginning and 1 Not yet, each with a description, and a rubric can rename the labels. The AI picks the level that best matches the recording, gives its score and says which level the learner reached and what the next level up looks like. Learners see "4 of 5, Proficient". A score of 0 still means not attempted. Criteria without levels work exactly as before, and the model's JSON answer is the same shape.
+- **New built-in rubrics.** Informative and persuasive speech rubrics ("Public speaking: informative" and "Public speaking: persuasive"), grouped from standard speech evaluation forms (introduction, organization and transitions, support and sources, language, delivery, conclusion, and persuasive appeals for the persuasive one); a short, encouraging introduction or practice rubric; and a speech to entertain rubric with humor and storytelling. The three ESL rubrics keep their criteria and gain levels written for each proficiency, and so do the two body language criteria, which are still feedback only unless an activity scores them.
+- **One "Presentation type" setting,** right after the name: Introduction or practice, Informative, Persuasive, Speech to entertain, ESL Beginner, ESL Intermediate or ESL Advanced. It replaces the presentation type and speaking level selects, chooses the built-in rubric, and fills in a suggested length, slides and two or three starter topics that you can edit or delete. The rubric is shown on the form with its levels, and once the activity exists "Edit rubric" opens the rubric editor and comes back to the form.
+- **Ungraded practice by default for a new activity:** no grade (ungraded practice), review before release off, recordings kept 30 days. Attempts, review before release, slide design and body language feedback and retention are under one collapsed "More settings" heading.
+- **A simpler learner page.** Three numbered steps: choose a topic (when there are topics), record with one Start and Finish button and a timer that shows the minimum and maximum (Finish waits for the minimum), and read your feedback. One line says who can see the recording and when it's deleted, using the activity's real retention. The latest attempt's feedback is a card at the top, with each criterion's level and the tips as "Try next time", and it refreshes itself every 20 seconds while scoring ("Scoring, usually 2 to 5 minutes. This page updates by itself."). Every attempt is below, collapsed, under "All attempts (n)".
+
+## What was new in 0.5.5
+
+Wording only. The importer's messages, its help text, the privacy descriptions and the docs now call the tool PresenterAI replaced "SOLA's old speech tool". Nothing about how the plugin works changes: no code path, no table, no setting.
+
+## What was new in 0.5.4
+
+Two changes, and neither touches a table or a learner's screen.
+
+- **Moodle 5.3 is supported.** The plugin now declares support for 5.3 and runs in CI on it, next to 4.5, 5.0 and 5.1.
+- **New installs default the Gemini route to `gemini-3.1-flash-lite`.** Google redirects `gemini-2.5-flash` to a weaker model on 1 December 2026, and 3.1 Flash-Lite held up better in our tests (jailbreak resistance within two points of 2.5 Flash, about a ninth of the cost). The spend ledger now prices it, so it doesn't count as free. A site that already saved a Gemini model keeps it, and the setting is still free text if you want another model.
+
+## What was new in 0.5.3
+
+The Moodle plugins directory reviewer had two low priority follow-ups. Both are packaging, so nothing the plugin does changes: no code, no table, no setting.
+
+- **The release ZIP leaves out developer-only files.** The CI and Claude workflows (`.github/`) and the importer's planning notes (`docs/superpowers/`) stay in the repository but are no longer in the package. `.gitattributes` marks them `export-ignore`, and a test pins it.
+- **The design docs no longer cite a developer's local paths.** Moodle core files are cited relative to the checkout root.
+
+## What was new in 0.5.2
 
 The Moodle plugins directory review found six things ([issues 12 to 17](https://github.com/saylordotorg/moodle-mod_presenterai/issues)). All six are fixed. Nothing a learner or teacher sees changes, and no table does.
 
@@ -22,7 +84,7 @@ The Moodle plugins directory review found six things ([issues 12 to 17](https://
 
 ## What was new in 0.5.0
 
-- **An importer for SOLA's Soapbox feature.** Dry run by default, resumable, reversible, verified, and it never writes to SOLA. See [the runbook](docs/MIGRATION-RUNBOOK.md).
+- **An importer for SOLA's old speech tool.** Dry run by default, resumable, reversible, verified, and it never writes to SOLA. See [the runbook](docs/MIGRATION-RUNBOOK.md).
 - **A migrated attempt that expired before it was scored reads "Deleted on <date>"** instead of "Not uploaded".
 
 ## What was new in 0.4.0
@@ -35,23 +97,23 @@ The Moodle plugins directory review found six things ([issues 12 to 17](https://
 
 ## Demo video
 
-[![PresenterAI demo video](https://img.youtube.com/vi/at8A3MCoh8s/maxresdefault.jpg)](https://youtu.be/at8A3MCoh8s)
+[![PresenterAI demo video](https://img.youtube.com/vi/LkVn4rngX7I/maxresdefault.jpg)](https://youtu.be/LkVn4rngX7I)
 
-[Watch the three-minute demo on YouTube](https://youtu.be/at8A3MCoh8s). It shows 0.4.1 on Saylor University's development site: a teacher adds the activity, picks a rubric preset or builds a custom course rubric, and sets attempt limits and review before release; a learner presents with slides; the teacher reviews the AI's score, changes one criterion and releases it; and the learner reads their feedback and replays the attempt with the slides in sync. It also covers Moodle or S3 storage with automatic deletion, speaking levels for English learners, and the gradebook. The narration is AI-generated.
+[Watch the two-minute demo on YouTube](https://youtu.be/LkVn4rngX7I). It shows 0.8 on a development site, in a pilot with a public speaking course. An instructor adds the activity, picks a presentation type and a rubric with five written levels per criterion, and lists the sources learners must cite aloud. A learner records a speech, and the AI scores every criterion with feedback that quotes what the learner said and ends with one next step. Your progress shows each attempt, scoring never marks down an accent, and an instructor can open any attempt and change any score. The attempts shown are test attempts, and the narration is AI-generated. Since the video, 0.8.1 reworded the message shown while an attempt is being scored, 0.8.2 tells transcription which language learners speak, and 0.8.3 is security fixes and corrections to these docs; the steps the video walks through work the same way.
 
 ## What it does
 
-1. The learner opens the activity and picks a topic, if the teacher offered a choice.
+1. The learner opens the activity and picks a topic, if the teacher offered a choice (step 1 of the page).
 2. They optionally upload a PDF slide deck, which is rendered in the page.
-3. They record, in the browser, with no plugin or app, using `MediaRecorder`. A timer shows the minimum and maximum length the teacher set. If slides are in use, each advance is recorded against the elapsed time.
+3. They record, in the browser, with no plugin or app, using `MediaRecorder` (step 2). One Start button becomes Finish, and a timer shows the minimum and maximum length the teacher set. If slides are in use, each advance is recorded against the elapsed time.
 4. On stop, the recording uploads. On video attempts with body language feedback on, the browser also samples a handful of still frames into a single small contact sheet (never on a site that scores with Moodle core AI).
-5. In the background the recording is transcribed and scored against a rubric. The learner gets an overall comment, a score and written feedback for each criterion, and a few concrete things to do differently next time. On video attempts they also get feedback on body language and camera presence, judged from the sampled frames and from nothing else.
+5. In the background the recording is transcribed and scored against a rubric. The learner gets an overall comment, a score and written feedback for each criterion (with the level reached when the rubric has written levels), and a few concrete things to do differently next time, in a card that updates itself (step 3). On video attempts they also get feedback on body language and camera presence, judged from the sampled frames and from nothing else.
 6. Playback shows the recording with the slides re-synced beside it, including when seeking.
 7. The score reaches the Moodle gradebook, and a teacher can override it per criterion.
 
 ## What makes it different from a generic assignment
 
-- **The feedback is the product.** It is written for a learner who may have nobody to ask, so every criterion names something specific that was observed and one concrete action, rather than a grade and a adjective.
+- **The feedback is the product.** It is written for a learner who may have nobody to ask, so every criterion names something specific that was observed and one concrete action, rather than a grade and an adjective.
 - **Slides stay in sync.** The timeline of slide advances is captured while recording, so playback is a real reconstruction of the presentation rather than a video of a face.
 - **Nothing is assessed from evidence that does not exist.** If the visual evidence is too weak to judge body language, those criteria are removed from the prompt entirely and from the denominator, and the learner is told why that part of their feedback is missing. A learner is never scored zero for something that was never looked at.
 
@@ -88,7 +150,7 @@ Model written observations about a learner's body language expire on their own c
 
 A teacher can score any attempt by hand, and can override the AI's score on any criterion.
 
-- **Manual teacher scoring.** The Submissions page (`report.php`, reached from the activity's settings menu) lists every learner with the status, length and scores of their latest attempt, filtered by group in separate groups mode. From it a teacher opens one attempt on the grading page (`grade.php`), watches it with the slides synced, reads the transcript, and scores each criterion of the rubric, with a live total. A criterion can be left unassessed, and it then drops out of the denominator. The rubric is the activity's own, then the nearest one up the context tree, then a built-in five criterion speaking rubric. The visual evidence note is shown only to roles with `mod/presenterai:viewvisualevidence`.
+- **Manual teacher scoring.** The Submissions page (`report.php`, reached from the activity's settings menu) lists every learner with the status, length and scores of their latest attempt, filtered by group in separate groups mode. From it a teacher opens one attempt on the grading page (`grade.php`), watches it with the slides synced, reads the transcript, and scores each criterion of the rubric, with a live total. A criterion can be left unassessed, and it then drops out of the denominator. The rubric is the activity's own, then the nearest one up the context tree, then the built-in rubric for the activity's presentation type (for an activity made before 0.6.0, the built-in five criterion speaking rubric it always had). The visual evidence note is shown only to roles with `mod/presenterai:viewvisualevidence`.
 - **Grading method.** When a learner has several scored attempts, the activity's grading method decides what reaches the gradebook: highest, average, first or latest. An attempt still counts after its recording is deleted, because the score is kept. Points and scales both work, a grade of None creates no grade item, and a gradebook override is never overwritten.
 - **Outcomes.** If outcomes are enabled on the site, the teacher sets each one by hand on the grading page. Nothing is derived automatically.
 - **Completion.** Besides viewing, an activity can require a number of submitted recordings, or an overall score of at least a percentage. The score rule reads the activity's own aggregate, so it works with no grade item, and a gradebook override doesn't change it.
@@ -99,7 +161,7 @@ A teacher can score any attempt by hand, and can override the AI's score on any 
 
 ## Teacher review before release
 
-Off by default, and switched on per activity with "Review AI feedback before learners see it" under the AI feedback heading. Sites with no teacher in the loop, Saylor among them, leave it off.
+Off by default, and switched on per activity with "Review AI feedback before learners see it" under the AI feedback heading. Sites with no teacher in the loop leave it off.
 
 When it's on, the AI still scores each recording, but the score and all of its feedback, including the body language summary and the tips, are held. Until a teacher releases the attempt:
 
@@ -140,21 +202,21 @@ Other things worth knowing:
 - Core AI's per user policy acceptance is not enforced by core on the plugin's behalf. If you want that consent step, enable it in this plugin's settings.
 - All AI work runs in a scheduled or adhoc task, never in the learner's web request.
 
-Every AI call is logged with the route, provider, model, token counts, image count, audio seconds and an estimated cost, with a CSV export and an optional monthly spend cap.
+Every AI call is logged with the route, provider, model, token counts, image count, audio seconds and an estimated cost, and the Submissions page shows each learner's estimated AI spend in the activity. There's no CSV export of the log and no site-wide spend cap. What bounds spend is per learner: each learner's AI calls are rate limited (scoring 20 an hour, transcription 12 and image analysis 10 per 10 minutes), the activity's attempt limit, and at most 10 unfinished attempts open at once. A site that needs a hard monthly ceiling should set one with its AI provider.
 
 ## Privacy
 
 The plugin stores, per attempt: the media (until deleted), the separate audio track on video attempts, the slide deck, the still frame sheet on video attempts, the transcript, the per criterion scores and feedback, and the model's observation about body language. All of it is covered by the privacy API: exported on a subject access request, deleted on an erasure request, and removed with the course or the activity. Deleting a learner's data purges the storage objects before the database rows, in that order, so a deleted row never leaves an orphaned object.
 
-Where the media leaves your site: to your chosen storage backend, to your chosen speech to text endpoint, and to your chosen AI provider. Nothing is sent to Saylor.
+Where the media leaves your site: to your chosen storage backend, to your chosen speech to text endpoint, and to your chosen AI provider. Nothing is sent to the plugin's authors.
 
 ## Relationship to the SOLA plugin
 
-PresenterAI replaces "Soapbox", a feature inside `local_ai_course_assistant` (the SOLA course assistant plugin). Soapbox is deprecated as of SOLA v7.5.2, its code is removed in v8.0, and its database tables are dropped later, per course, only once a migration has been verified for that course.
+PresenterAI replaces SOLA's old speech tool, a feature inside `local_ai_course_assistant` (the SOLA course assistant plugin). SOLA's old speech tool is deprecated as of SOLA v7.5.2, its code is removed in v8.0, and its database tables are dropped later, per course, only once a migration has been verified for that course.
 
-Since 0.5.0 the importer is built: `php mod/presenterai/cli/migrate_from_local.php`. It imports existing Soapbox assignments, topics, recordings, transcripts, scores and feedback into PresenterAI activities in the same courses, including attempts whose video has already been deleted. It's a dry run unless you pass `--apply`, it's safe to run again and resumes after an interruption, it can be rolled back, and it verifies its own work (`--verify`). It writes nothing to SOLA's tables, and it moves no recording: a site that keeps its recordings in S3 points the new activities at the same objects, so it needs PresenterAI's S3 bucket, region and prefix to match SOLA's. It needs SOLA 7.12.1 or later, whose nightly cleanup then leaves the recordings PresenterAI holds alone. Read [the runbook](docs/MIGRATION-RUNBOOK.md) before you run it on a real site.
+Since 0.5.0 the importer is built: `php mod/presenterai/cli/migrate_from_local.php`. It imports existing old SOLA speech tool assignments, topics, recordings, transcripts, scores and feedback into PresenterAI activities in the same courses, including attempts whose video has already been deleted. It's a dry run unless you pass `--apply`, it's safe to run again and resumes after an interruption, it can be rolled back, and it verifies its own work (`--verify`). It writes nothing to SOLA's tables, and it moves no recording: a site that keeps its recordings in S3 points the new activities at the same objects, so it needs PresenterAI's S3 bucket, region and prefix to match SOLA's. It needs SOLA 7.12.1 or later, whose nightly cleanup then leaves the recordings PresenterAI holds alone. Read [the runbook](docs/MIGRATION-RUNBOOK.md) before you run it on a real site.
 
-PresenterAI works without SOLA installed. Only the importer looks at SOLA, and only through one reader class. It reads SOLA's Soapbox tables and settings. It checks for SOLA's cleanup interlock and asks SOLA's interlock helper for the shared site id. And it asks SOLA's rubric manager (`rubric_manager::speech_preset()` and its visual criteria) for the speaking-level presets it uses to rebuild old scores. Each SOLA class is called only when `class_exists()` or `defined()` says it's there. Nothing else in the plugin calls SOLA's code.
+PresenterAI works without SOLA installed. Only the importer looks at SOLA, and only through one reader class. It reads SOLA's old speech tool tables and settings. It checks for SOLA's cleanup interlock and asks SOLA's interlock helper for the shared site id. And it asks SOLA's rubric manager (`rubric_manager::speech_preset()` and its visual criteria) for the speaking-level presets it uses to rebuild old scores. Each SOLA class is called only when `class_exists()` or `defined()` says it's there. Nothing else in the plugin calls SOLA's code.
 
 ## Installation
 
@@ -162,7 +224,7 @@ Download `mod_presenterai.zip` from the [latest release](https://github.com/sayl
 
 ## Contributing
 
-Issues and pull requests are welcome. CI runs `moodle-plugin-ci` (PHPUnit, Behat, phpcs, phpdoc, grunt) against Moodle 4.5 and main on PHP 8.1 through 8.3, and a pull request that does not pass it will not be merged. Every pull request that changes code also gets an automated Claude code review, and mentioning `@claude` in a comment asks Claude about the change; both need the repository's `ANTHROPIC_API_KEY` secret. New behavior needs a test; the test suite is the acceptance gate for every phase in the implementation plan, not a formality after it.
+Issues and pull requests are welcome. CI runs `moodle-plugin-ci` (PHPUnit, phpcs, phpdoc, mustache lint, grunt, and its Behat step, though the plugin has no Behat features yet) on PostgreSQL against Moodle 4.5 (PHP 8.1 and 8.3), 5.0, 5.1 and 5.3 (PHP 8.3), and a pull request that does not pass it will not be merged. Every pull request that changes code also gets an automated Claude code review, and mentioning `@claude` in a comment asks Claude about the change; both need the repository's `ANTHROPIC_API_KEY` secret. New behavior needs a test; the test suite is the acceptance gate for every phase in the implementation plan, not a formality after it.
 
 ## Licence
 
