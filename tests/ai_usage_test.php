@@ -122,6 +122,56 @@ final class ai_usage_test extends \advanced_testcase {
     }
 
     /**
+     * Audio input tokens are priced at the model's audio rate when it has one (0.9.0, D36).
+     *
+     * @return void
+     */
+    public function test_audio_token_estimates(): void {
+        // Gemini 3.1 Flash-Lite: $0.25 text, $0.50 audio, $1.50 output per million.
+        $this->assertSame(200 * 25 + 7000 * 50 + 300 * 150, usage::estimate('gemini-3.1-flash-lite', 7200, 300, 280, 7000));
+        // Audio tokens can't exceed the prompt.
+        $this->assertSame(100 * 50 + 10 * 150, usage::estimate('gemini-3.1-flash-lite', 100, 10, 0, 500));
+        // A model with no audio price bills audio as text.
+        $this->assertSame(7200 * 30 + 300 * 250, usage::estimate('gemini-2.5-flash', 7200, 300, 280, 7000));
+        // The whisper-1 price stays per second.
+        $this->assertSame(60 * 10000, usage::estimate('whisper-1', 0, 0, 60, 0));
+    }
+
+    /**
+     * The audio client's usage, audio tokens included, is recorded and priced.
+     *
+     * @return void
+     */
+    public function test_gemini_audio_client_usage(): void {
+        global $DB;
+        $this->resetAfterTest();
+        http_client::set_test_handler(fn() => ['status' => 200, 'body' => json_encode([
+            'candidates' => [['content' => ['parts' => [['text' => '{"criteria":[]}']]], 'finishReason' => 'STOP']],
+            'usageMetadata' => [
+                'promptTokenCount' => 7200, 'candidatesTokenCount' => 250, 'thoughtsTokenCount' => 50,
+                'promptTokensDetails' => [
+                    ['modality' => 'TEXT', 'tokenCount' => 200],
+                    ['modality' => 'AUDIO', 'tokenCount' => 7000],
+                ],
+            ],
+            'modelVersion' => 'gemini-3.1-flash-lite',
+        ])]);
+        $file = make_request_directory() . '/a.webm';
+        file_put_contents($file, 'not really audio');
+        $client = new \mod_presenterai\local\ai\gemini_audio_client('k', 'gemini-3.1-flash-lite');
+        $client->generate('s', 'u', $file, 'audio/webm');
+
+        $id = usage::record($client, usage::ACTION_AUDIO_SCORE, 1, 2, 3, ['audioseconds' => 280]);
+        $row = $DB->get_record('presenterai_aiusage', ['id' => $id]);
+        $this->assertSame('audio_score', $row->action);
+        $this->assertSame('gemini', $row->route);
+        $this->assertSame(7200, (int) $row->prompttokens);
+        $this->assertSame(300, (int) $row->completiontokens);
+        $this->assertSame(280, (int) $row->audioseconds);
+        $this->assertSame(200 * 25 + 7000 * 50 + 300 * 150, (int) $row->estmicrocents);
+    }
+
+    /**
      * Extra overrides win, and a null client is allowed.
      *
      * @return void

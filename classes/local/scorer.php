@@ -17,6 +17,7 @@
 namespace mod_presenterai\local;
 
 use mod_presenterai\local\ai\ai_exception;
+use mod_presenterai\local\ai\gemini_audio_client;
 use mod_presenterai\local\ai\json_parser;
 use mod_presenterai\local\ai\rate_limiter;
 use mod_presenterai\local\ai\route_resolver;
@@ -214,6 +215,7 @@ final class scorer {
             'sources' => sources::parse($instance->sources ?? null),
             'minsources' => sources::required($instance),
             'previous' => self::previous($rec, $instance),
+            'guidance' => (string) ($instance->scoringguidance ?? ''),
         ]);
 
         $client = route_resolver::client_for(route_resolver::PURPOSE_SCORE);
@@ -253,6 +255,10 @@ final class scorer {
         // out shrinks the denominator no more than marking it not assessed does,
         // and the guard below counts it (0.8.3).
         $criteria = self::fill_missing($criteria, $prompted);
+        // 0.9.0 (D36): criteria marked "judged from the audio" are scored again
+        // from the recording's audio when the site allows it. It never fails
+        // the attempt: without the audio they keep the transcript's score.
+        $criteria = audio_criteria::apply($criteria, $prompted, $rec, $instance, $transcript);
         if (!self::enough_spoken_assessed($criteria)) {
             // Most likely the learner's own words told the model to drop their
             // weak criteria from the denominator. A teacher can grade it by hand.
@@ -494,6 +500,12 @@ final class scorer {
             if ($label !== '') {
                 $out[$key]['level'] = $label;
             }
+            // Where an audio criterion's score came from (D36), set by audio_criteria only.
+            $bases = [audio_criteria::BASIS_AUDIO, audio_criteria::BASIS_TRANSCRIPT];
+            if (!empty($def['audio']) && in_array($entry['basis'] ?? null, $bases, true)) {
+                $out[$key]['basis'] = $entry['basis'];
+                $out[$key]['provisional'] = !empty($entry['provisional']);
+            }
         }
         return array_values($out);
     }
@@ -534,13 +546,22 @@ final class scorer {
         // The separate audio track when there is one, else the recording, cut
         // into segments under the service's limit when it's needed and ffmpeg
         // is there to do it (transcription_source).
-        $limit = $stt->route() === 'openai' ? stt_client::OPENAI_MAX_BYTES : 0;
+        $limit = 0;
+        if ($stt->route() === 'openai') {
+            $limit = stt_client::OPENAI_MAX_BYTES;
+        } else if ($stt->route() === 'gemini') {
+            $limit = gemini_audio_client::MAX_INLINE_BYTES;
+        }
         $prepared = transcription_source::prepare($rec, $limit);
         $texts = [];
         $model = $stt->model();
         try {
             foreach ($prepared['files'] as $file) {
-                $result = $stt->transcribe($file['path'], $file['mime']);
+                // The audio track is stored as WebM and labelled video/webm; it's audio.
+                $mime = $prepared['source'] === transcription_source::SOURCE_AUDIO
+                    ? gemini_audio_client::audio_mime($file['mime'])
+                    : $file['mime'];
+                $result = $stt->transcribe($file['path'], $mime);
                 $model = (string) ($result['model'] ?? $model);
                 $text = trim((string) ($result['text'] ?? ''));
                 if ($text !== '') {

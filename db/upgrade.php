@@ -272,5 +272,17 @@ function xmldb_presenterai_upgrade($oldversion) {
         upgrade_mod_savepoint(true, 2026110900, 'presenterai');
     }
 
+    if ($oldversion < 2026120900) {
+        // 0.9.0: the instructor's scoring guidance for the AI. Existing rows get none, so no activity's prompt
+        // changes on upgrade.
+        $table = new xmldb_table('presenterai');
+        $field = new xmldb_field('scoringguidance', XMLDB_TYPE_TEXT, null, null, null, null, null, 'minsources');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+
+        upgrade_mod_savepoint(true, 2026120900, 'presenterai');
+    }
+
     return true;
 }

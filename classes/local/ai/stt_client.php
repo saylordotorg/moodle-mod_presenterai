@@ -104,12 +104,14 @@ class stt_client implements stt_interface {
 
     /**
      * Whether the admin turned pre warming on and there is a custom endpoint
-     * to warm. OpenAI's own endpoint is never cold, so it is never pinged.
+     * to warm. OpenAI's own endpoint is never cold, so it is never pinged,
+     * and neither is the endpoint when transcription goes to Gemini (D37).
      *
      * @return bool
      */
     public static function warm_enabled(): bool {
         return (int) get_config('mod_presenterai', 'sttwarm') === 1
+            && route_resolver::stt_route() !== 'gemini'
             && trim((string) get_config('mod_presenterai', 'sttendpoint')) !== '';
     }
 
