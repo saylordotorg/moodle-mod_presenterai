@@ -80,4 +80,34 @@ final class ai_gemini_client_test extends \advanced_testcase {
         $this->assertArrayNotHasKey('reasoning_effort', $body);
         $this->assertSame(400, $body['max_tokens']);
     }
+
+    /**
+     * Temperature reaches the models that take it and no others (D39).
+     *
+     * Google says Gemini 3.5 Flash-Lite, 3.6 Flash and later ignore it and
+     * that later models will refuse it, so they, and ids the client doesn't
+     * recognise, get none.
+     *
+     * @return void
+     */
+    public function test_temperature_allow_list(): void {
+        $takes = ['gemini-3.1-flash-lite', 'gemini-3-flash-preview', 'models/gemini-3.1-flash-lite', 'gemini-2.5-flash',
+            'gemini-2.0-flash', 'gemini-1.5-pro', 'Gemini-3.1-Flash-Lite'];
+        foreach ($takes as $model) {
+            $client = new gemini_client('k', $model);
+            $this->assertTrue($client->accepts_temperature(), $model);
+            $body = $client->build_body('s', 'u', ['temperature' => 0.0]);
+            $this->assertArrayHasKey('temperature', $body, $model);
+            $this->assertSame(0.0, $body['temperature'], $model);
+        }
+        $refuses = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3.6-flash', 'gemini-4-flash', 'gemini-30-pro',
+            'gemma-3-27b-it', 'learnlm-2.0-flash', ''];
+        foreach ($refuses as $model) {
+            $client = new gemini_client('k', $model);
+            $this->assertFalse($client->accepts_temperature(), $model);
+            $this->assertArrayNotHasKey('temperature', $client->build_body('s', 'u', ['temperature' => 0.0]), $model);
+        }
+        // No option, no temperature, whatever the model.
+        $this->assertArrayNotHasKey('temperature', (new gemini_client('k', 'gemini-3.1-flash-lite'))->build_body('s', 'u', []));
+    }
 }

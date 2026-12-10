@@ -65,6 +65,9 @@ class usage {
         'gpt-4o-mini' => [15, 60],
         'gemini-2.5-flash' => [30, 250],
         'gemini-3.1-flash-lite' => [25, 150],
+        // Gemini 3 Flash Preview: $0.50 text input, $3.00 output, Standard,
+        // paid tier, https://aistudio.google.com/docs/pricing, checked 10 December 2026.
+        'gemini-3-flash-preview' => [50, 300],
     ];
 
     /** @var array Model prefix => microcents per second of audio ($0.006 a minute). */
@@ -82,6 +85,8 @@ class usage {
      */
     public const AUDIO_TOKEN_PRICES = [
         'gemini-3.1-flash-lite' => 50,
+        // Gemini 3 Flash Preview: $1.00 per million audio input tokens, same page, checked 10 December 2026.
+        'gemini-3-flash-preview' => 100,
     ];
 
     /**

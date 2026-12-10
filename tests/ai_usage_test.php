@@ -117,6 +117,7 @@ final class ai_usage_test extends \advanced_testcase {
         $this->assertSame(1000 * 15 + 100 * 60, usage::estimate('gpt-4o-mini-2024-07-18', 1000, 100));
         $this->assertSame(1000 * 30 + 100 * 250, usage::estimate('gemini-2.5-flash', 1000, 100));
         $this->assertSame(1000 * 25 + 100 * 150, usage::estimate('gemini-3.1-flash-lite', 1000, 100));
+        $this->assertSame(1000 * 50 + 100 * 300, usage::estimate('gemini-3-flash-preview', 1000, 100));
         $this->assertSame(0, usage::estimate('core_ai', 1000, 100));
         $this->assertSame(0, usage::estimate('some-new-model', 1000, 100));
     }
@@ -129,6 +130,8 @@ final class ai_usage_test extends \advanced_testcase {
     public function test_audio_token_estimates(): void {
         // Gemini 3.1 Flash-Lite: $0.25 text, $0.50 audio, $1.50 output per million.
         $this->assertSame(200 * 25 + 7000 * 50 + 300 * 150, usage::estimate('gemini-3.1-flash-lite', 7200, 300, 280, 7000));
+        // Gemini 3 Flash Preview: $0.50 text, $1.00 audio, $3.00 output per million.
+        $this->assertSame(200 * 50 + 7000 * 100 + 300 * 300, usage::estimate('gemini-3-flash-preview', 7200, 300, 0, 7000));
         // Audio tokens can't exceed the prompt.
         $this->assertSame(100 * 50 + 10 * 150, usage::estimate('gemini-3.1-flash-lite', 100, 10, 0, 500));
         // A model with no audio price bills audio as text.

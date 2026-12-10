@@ -339,6 +339,19 @@ if ($ADMIN->fulltree) {
         PARAM_RAW_TRIMMED
     ));
 
+    // Scoring temperature (D39). Sent only to a Gemini scoring model that
+    // takes it; blank or "default" leaves the model's own default. A reply
+    // cut off at the set temperature is tried once more at the default.
+    $settings->add(new admin_setting_configtext(
+        'mod_presenterai/scoringtemperature',
+        get_string('scoringtemperature', 'mod_presenterai'),
+        get_string('scoringtemperature_desc', 'mod_presenterai'),
+        \mod_presenterai\local\scorer::DEFAULT_TEMPERATURE,
+        \mod_presenterai\local\scorer::TEMPERATURE_PATTERN,
+        8
+    ));
+    $settings->hide_if('mod_presenterai/scoringtemperature', 'mod_presenterai/airoute', 'in', 'claude|openai|compatible|core');
+
     // Each vendor's fields are hidden when the route names a different one.
     // Under auto every keyed vendor can still be used. Under core (D26) only
     // the OpenAI key is, for transcription, so the rest are hidden there.

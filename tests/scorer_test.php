@@ -18,6 +18,7 @@ namespace mod_presenterai;
 
 use mod_presenterai\local\ai\ai_exception;
 use mod_presenterai\local\ai\client_interface;
+use mod_presenterai\local\ai\gemini_client;
 use mod_presenterai\local\ai\rate_limiter;
 use mod_presenterai\local\ai\route_resolver;
 use mod_presenterai\local\ai\stt_interface;
@@ -173,6 +174,63 @@ final class scorer_test extends \advanced_testcase {
              */
             public function last_usage(): array {
                 return ['prompttokens' => 1200, 'completiontokens' => 300, 'model' => 'fake-model', 'provider' => 'openai'];
+            }
+        };
+    }
+
+    /**
+     * A Gemini scoring client double: the real class, with its network call replaced by a queue.
+     *
+     * Being a gemini_client, it goes through the same temperature allow list
+     * as the real client.
+     *
+     * @param array $answers Strings to return, or Throwables to throw, in order.
+     * @param string $model The model id.
+     * @return gemini_client
+     */
+    public static function fake_gemini(array $answers, string $model = 'gemini-3.1-flash-lite'): gemini_client {
+        return new class ($answers, $model) extends gemini_client {
+            /** @var array Each call's [system, user, opts]. */
+            public array $calls = [];
+
+            /** @var array Strings or Throwables. */
+            private array $answers;
+
+            /**
+             * Hold the answers.
+             *
+             * @param array $answers Strings or Throwables.
+             * @param string $model The model id.
+             */
+            public function __construct(array $answers, string $model) {
+                parent::__construct('test-key', $model);
+                $this->answers = $answers;
+            }
+
+            /**
+             * Answer the next queued item.
+             *
+             * @param string $system The system prompt.
+             * @param string $user The user message.
+             * @param array $opts The options.
+             * @return string
+             */
+            public function generate_text(string $system, string $user, array $opts = []): string {
+                $this->calls[] = [$system, $user, $opts];
+                $next = array_shift($this->answers);
+                if ($next instanceof \Throwable) {
+                    throw $next;
+                }
+                return (string) $next;
+            }
+
+            /**
+             * The last call's token usage.
+             *
+             * @return array
+             */
+            public function last_usage(): array {
+                return ['prompttokens' => 1200, 'completiontokens' => 300, 'model' => $this->model, 'provider' => 'gemini'];
             }
         };
     }
@@ -1167,5 +1225,243 @@ final class scorer_test extends \advanced_testcase {
             );
         }
         $this->assertFalse($DB->record_exists('presenterai_gatelog', ['recordingid' => $rec->id]));
+    }
+
+    /**
+     * The scoring temperature setting: unsaved means 0, blank or "default" means none, a bad value means none (D39).
+     *
+     * @return void
+     */
+    public function test_configured_temperature(): void {
+        unset_config('scoringtemperature', 'mod_presenterai');
+        $this->assertSame(0.0, scorer::configured_temperature());
+        $cases = ['0' => 0.0, '0.2' => 0.2, '1' => 1.0, '1.5' => 1.5, '2' => 2.0, ' 0 ' => 0.0, '' => null,
+            'default' => null, 'Default' => null, '3' => null, '-1' => null, 'abc' => null, '0.123' => null];
+        foreach ($cases as $value => $expected) {
+            set_config('scoringtemperature', (string) $value, 'mod_presenterai');
+            $this->assertSame($expected, scorer::configured_temperature(), 'Value "' . $value . '"');
+        }
+
+        // The settings page refuses what the scorer would ignore.
+        $setting = new \admin_setting_configtext(
+            'mod_presenterai/scoringtemperature',
+            'x',
+            'x',
+            scorer::DEFAULT_TEMPERATURE,
+            scorer::TEMPERATURE_PATTERN
+        );
+        foreach (['', '0', '0.25', '2', 'default', 'DEFAULT'] as $ok) {
+            $this->assertTrue($setting->validate($ok), 'Refused "' . $ok . '"');
+        }
+        foreach (['2.5', '-1', 'zero', '0,5', '1e1'] as $bad) {
+            $this->assertNotTrue($setting->validate($bad), 'Accepted "' . $bad . '"');
+        }
+    }
+
+    /**
+     * A Gemini model that takes temperature is asked for the configured one; blank leaves it out (D39).
+     *
+     * @return void
+     */
+    public function test_temperature_sent_to_gemini_only_when_set(): void {
+        route_resolver::set_test_stt(self::fake_stt([]));
+
+        // Never saved: 0.
+        unset_config('scoringtemperature', 'mod_presenterai');
+        $client = self::fake_gemini([self::default_answer()]);
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
+        $rec = $this->recording_with_media(['transcript' => self::TRANSCRIPT]);
+        $this->score((int) $rec->id);
+        $this->assertSame('scored', $this->reload((int) $rec->id)->status);
+        $this->assertCount(1, $client->calls);
+        $this->assertSame(0.0, $client->calls[0][2]['temperature']);
+
+        // Blank and "default": no temperature at all.
+        foreach (['', 'default'] as $n => $value) {
+            set_config('scoringtemperature', $value, 'mod_presenterai');
+            $client = self::fake_gemini([self::default_answer()]);
+            route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
+            $rec = $this->recording_with_media(['transcript' => self::TRANSCRIPT, 'attemptnumber' => $n + 2]);
+            $this->score((int) $rec->id);
+            $this->assertSame('scored', $this->reload((int) $rec->id)->status);
+            $this->assertArrayNotHasKey('temperature', $client->calls[0][2], 'Value "' . $value . '"');
+        }
+    }
+
+    /**
+     * Other routes, and Gemini models that ignore temperature, are never asked for one (D39).
+     *
+     * @return void
+     */
+    public function test_no_temperature_off_gemini(): void {
+        set_config('scoringtemperature', '0', 'mod_presenterai');
+        $openai = self::fake_client([self::default_answer()]);
+        $this->assertNull(scorer::temperature_for($openai));
+        $this->assertNull(scorer::temperature_for(self::fake_gemini([], 'gemini-3.6-flash')));
+        $this->assertSame(0.0, scorer::temperature_for(self::fake_gemini([])));
+
+        route_resolver::set_test_stt(self::fake_stt([]));
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $openai);
+        $rec = $this->recording_with_media(['transcript' => self::TRANSCRIPT]);
+        $this->score((int) $rec->id);
+        $this->assertSame('scored', $this->reload((int) $rec->id)->status);
+        $this->assertArrayNotHasKey('temperature', $openai->calls[0][2]);
+    }
+
+    /**
+     * A reply cut off at temperature 0 is tried exactly once more, without temperature (D39).
+     *
+     * Both calls are usage rows; the pair is one hit on the rate limiter.
+     *
+     * @return void
+     */
+    public function test_truncation_retries_once_at_model_default(): void {
+        global $DB;
+
+        unset_config('scoringtemperature', 'mod_presenterai');
+        route_resolver::set_test_stt(self::fake_stt([]));
+        $client = self::fake_gemini([
+            ai_exception::for_reason(ai_exception::TRUNCATED, 'Gemini stopped at its output token limit'),
+            self::default_answer(),
+        ]);
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
+        $rec = $this->recording_with_media(['transcript' => self::TRANSCRIPT]);
+        $userid = (int) $this->learner->id;
+
+        $out = $this->score((int) $rec->id);
+
+        $this->assertSame('scored', $this->reload((int) $rec->id)->status);
+        $this->assertCount(2, $client->calls);
+        $this->assertSame(0.0, $client->calls[0][2]['temperature']);
+        $this->assertArrayNotHasKey('temperature', $client->calls[1][2]);
+        // Everything else about the request is the same.
+        $first = $client->calls[0][2];
+        unset($first['temperature']);
+        $this->assertSame($first, $client->calls[1][2]);
+        $this->assertSame($client->calls[0][0], $client->calls[1][0]);
+        $this->assertSame($client->calls[0][1], $client->calls[1][1]);
+
+        $this->assertSame(2, $DB->count_records('presenterai_aiusage', ['recordingid' => $rec->id, 'action' => 'score']));
+        $this->assertStringContainsString('truncated', $out);
+        $this->assertStringNotContainsString('wind turbines', $out, 'The transcript reached the task log.');
+        $this->assertStringNotContainsString('test-key', $out, 'The key reached the task log.');
+
+        // One hit: the rest of the allowance is still there.
+        for ($i = 1; $i < rate_limiter::SCORE_MAX; $i++) {
+            $this->assertFalse(rate_limiter::hit('score', $userid, rate_limiter::SCORE_MAX, rate_limiter::SCORE_WINDOW));
+        }
+        $this->assertTrue(rate_limiter::hit('score', $userid, rate_limiter::SCORE_MAX, rate_limiter::SCORE_WINDOW));
+    }
+
+    /**
+     * An unreadable reply, and a 4xx that names temperature, also get the one retry (D39).
+     *
+     * @return void
+     */
+    public function test_unreadable_reply_and_temperature_refusal_retry(): void {
+        unset_config('scoringtemperature', 'mod_presenterai');
+        route_resolver::set_test_stt(self::fake_stt([]));
+        $failures = [
+            'cut off JSON' => '{"criteria": [{"name": "Introduction", "score": 4, "feedb',
+            'empty reply' => ai_exception::for_reason(ai_exception::BAD_RESPONSE, 'No content in the response'),
+            '4xx on temperature' => ai_exception::for_reason(
+                ai_exception::HTTP_4XX,
+                'INVALID_ARGUMENT: temperature is not supported for this model'
+            ),
+        ];
+        $n = 1;
+        foreach ($failures as $label => $failure) {
+            $client = self::fake_gemini([$failure, self::default_answer()]);
+            route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
+            $rec = $this->recording_with_media(['transcript' => self::TRANSCRIPT, 'attemptnumber' => $n++]);
+            $this->score((int) $rec->id);
+            $this->assertSame('scored', $this->reload((int) $rec->id)->status, $label);
+            $this->assertCount(2, $client->calls, $label);
+            $this->assertArrayNotHasKey('temperature', $client->calls[1][2], $label);
+        }
+    }
+
+    /**
+     * When the retry fails too, its failure is handled as any scoring failure is, and there's no third call (D39).
+     *
+     * @return void
+     */
+    public function test_second_failure_is_handled_as_before(): void {
+        global $DB;
+
+        unset_config('scoringtemperature', 'mod_presenterai');
+        route_resolver::set_test_stt(self::fake_stt([]));
+
+        // Cut off twice: the row fails with the truncated reason.
+        $client = self::fake_gemini([
+            ai_exception::for_reason(ai_exception::TRUNCATED),
+            ai_exception::for_reason(ai_exception::TRUNCATED),
+            self::default_answer(),
+        ]);
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
+        $rec = $this->recording_with_media(['transcript' => self::TRANSCRIPT]);
+        $out = $this->score((int) $rec->id);
+        $this->assertSame('failed', $this->reload((int) $rec->id)->status);
+        $this->assertCount(2, $client->calls);
+        $this->assertStringContainsString('was not scored (truncated)', $out);
+        $this->assertSame(2, $DB->count_records('presenterai_aiusage', ['recordingid' => $rec->id, 'action' => 'score']));
+
+        // A transient failure on the retry is thrown for the task to retry, as it would be on a first call.
+        $client = self::fake_gemini([
+            ai_exception::for_reason(ai_exception::TRUNCATED),
+            ai_exception::for_reason(ai_exception::HTTP_5XX),
+        ]);
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
+        $rec = $this->recording_with_media(['transcript' => self::TRANSCRIPT, 'attemptnumber' => 2]);
+        try {
+            $this->score((int) $rec->id, true);
+            $this->fail('A transient failure on the retry was swallowed while task retries remained.');
+        } catch (ai_exception $e) {
+            $this->assertSame(ai_exception::HTTP_5XX, $e->reason);
+        }
+        $this->assertCount(2, $client->calls);
+        $this->assertSame('scoring', $this->reload((int) $rec->id)->status);
+    }
+
+    /**
+     * Failures that aren't about the reply's sampling get no retry, and nothing retries without a temperature (D39).
+     *
+     * @return void
+     */
+    public function test_no_retry_for_other_errors_or_without_temperature(): void {
+        unset_config('scoringtemperature', 'mod_presenterai');
+        route_resolver::set_test_stt(self::fake_stt([]));
+        $n = 1;
+        $failures = [
+            ai_exception::for_reason(ai_exception::REFUSAL),
+            ai_exception::for_reason(ai_exception::HTTP_4XX, 'PERMISSION_DENIED: API key not valid'),
+            ai_exception::for_reason(ai_exception::NOT_CONFIGURED),
+            ai_exception::for_reason(ai_exception::TOO_LARGE),
+            ai_exception::for_reason(ai_exception::HTTP_429),
+            ai_exception::for_reason(ai_exception::TIMEOUT),
+            ai_exception::for_reason(ai_exception::RATE_LIMITED),
+        ];
+        foreach ($failures as $failure) {
+            $this->assertFalse(scorer::retry_at_default_temperature($failure), $failure->reason);
+            $client = self::fake_gemini([$failure, self::default_answer()]);
+            route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
+            $rec = $this->recording_with_media(['transcript' => self::TRANSCRIPT, 'attemptnumber' => $n++]);
+            try {
+                $this->score((int) $rec->id, false);
+            } catch (ai_exception $e) {
+                $this->assertSame($failure->reason, $e->reason);
+            }
+            $this->assertCount(1, $client->calls, $failure->reason);
+            $this->assertNotSame('scored', $this->reload((int) $rec->id)->status, $failure->reason);
+        }
+
+        // With the setting blank no temperature was sent, so a cut off reply isn't retried.
+        set_config('scoringtemperature', '', 'mod_presenterai');
+        $client = self::fake_gemini([ai_exception::for_reason(ai_exception::TRUNCATED), self::default_answer()]);
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
+        $rec = $this->recording_with_media(['transcript' => self::TRANSCRIPT, 'attemptnumber' => $n]);
+        $this->score((int) $rec->id);
+        $this->assertCount(1, $client->calls);
+        $this->assertSame('failed', $this->reload((int) $rec->id)->status);
     }
 }
