@@ -48,6 +48,9 @@ class usage {
     /** @var string A visual summary judge call. */
     public const ACTION_JUDGE = 'judge';
 
+    /** @var string Scoring criteria from the recording's audio (D36). */
+    public const ACTION_AUDIO_SCORE = 'audio_score';
+
     /**
      * @var array Model prefix => [input, output] microcents per token, from
      * the providers' published per million token prices: $2/$10 is 200/1000.
@@ -62,11 +65,28 @@ class usage {
         'gpt-4o-mini' => [15, 60],
         'gemini-2.5-flash' => [30, 250],
         'gemini-3.1-flash-lite' => [25, 150],
+        // Gemini 3 Flash Preview: $0.50 text input, $3.00 output, Standard,
+        // paid tier, https://aistudio.google.com/docs/pricing, checked 10 December 2026.
+        'gemini-3-flash-preview' => [50, 300],
     ];
 
     /** @var array Model prefix => microcents per second of audio ($0.006 a minute). */
     public const AUDIO_PRICES = [
         'whisper-1' => 10000,
+    ];
+
+    /**
+     * @var array Model prefix => microcents per AUDIO input token, for models
+     * that bill audio input apart from text (0.9.0, D36). The text input and
+     * output prices stay in TOKEN_PRICES. Gemini 3.1 Flash-Lite is $0.50 per
+     * million audio input tokens against $0.25 for text, $1.50 output
+     * (Standard, paid tier, https://aistudio.google.com/docs/pricing, checked
+     * 9 December 2026).
+     */
+    public const AUDIO_TOKEN_PRICES = [
+        'gemini-3.1-flash-lite' => 50,
+        // Gemini 3 Flash Preview: $1.00 per million audio input tokens, same page, checked 10 December 2026.
+        'gemini-3-flash-preview' => 100,
     ];
 
     /**
@@ -79,7 +99,8 @@ class usage {
      * @param int $recordingid The recording, or 0.
      * @param int $userid The learner the call was made for.
      * @param array $extra Overrides: route, model, provider, prompttokens,
-     *     completiontokens, imagecount, audioseconds.
+     *     completiontokens, imagecount, audioseconds, and audiotokens (the
+     *     part of prompttokens that was audio, priced but not stored).
      * @return int The new row's id.
      */
     public static function record(
@@ -100,6 +121,7 @@ class usage {
             'completiontokens' => 0,
             'imagecount' => 0,
             'audioseconds' => 0,
+            'audiotokens' => 0,
         ];
         if ($client instanceof client_interface) {
             $last = $client->last_usage();
@@ -112,6 +134,22 @@ class usage {
             $row['route'] = $client->route();
             $row['model'] = $client->model();
             $row['provider'] = $client->route();
+            if ($client instanceof gemini_stt_client) {
+                // A Gemini transcription is billed by the token, not the second.
+                $last = $client->last_usage();
+                $row['model'] = (string) ($last['model'] ?? '') !== '' ? (string) $last['model'] : $client->model();
+                $row['prompttokens'] = (int) ($last['prompttokens'] ?? 0);
+                $row['completiontokens'] = (int) ($last['completiontokens'] ?? 0);
+                $row['audiotokens'] = (int) ($last['audiotokens'] ?? 0);
+            }
+        } else if ($client instanceof gemini_audio_client) {
+            $last = $client->last_usage();
+            $row['route'] = $client->route();
+            $row['model'] = (string) ($last['model'] ?? '') !== '' ? (string) $last['model'] : $client->model();
+            $row['provider'] = 'gemini';
+            $row['prompttokens'] = (int) ($last['prompttokens'] ?? 0);
+            $row['completiontokens'] = (int) ($last['completiontokens'] ?? 0);
+            $row['audiotokens'] = (int) ($last['audiotokens'] ?? 0);
         }
         foreach (array_keys($row) as $key) {
             if (array_key_exists($key, $extra)) {
@@ -136,7 +174,8 @@ class usage {
                 $row['model'],
                 $row['prompttokens'],
                 $row['completiontokens'],
-                $row['audioseconds']
+                $row['audioseconds'],
+                $row['audiotokens']
             ),
             'timecreated' => time(),
         ];
@@ -150,9 +189,16 @@ class usage {
      * @param int $prompttokens Input tokens.
      * @param int $completiontokens Output tokens.
      * @param int $audioseconds Seconds of audio transcribed.
+     * @param int $audiotokens The part of $prompttokens that was audio, for a model that prices audio input apart.
      * @return int 0 when the model is not in the table.
      */
-    public static function estimate(string $model, int $prompttokens, int $completiontokens, int $audioseconds = 0): int {
+    public static function estimate(
+        string $model,
+        int $prompttokens,
+        int $completiontokens,
+        int $audioseconds = 0,
+        int $audiotokens = 0
+    ): int {
         $model = strtolower(trim($model));
         $audio = self::lookup(self::AUDIO_PRICES, $model);
         if ($audio !== null) {
@@ -162,7 +208,16 @@ class usage {
         if ($tokens === null) {
             return 0;
         }
-        return max(0, $prompttokens) * $tokens[0] + max(0, $completiontokens) * $tokens[1];
+        $prompttokens = max(0, $prompttokens);
+        $audiotokens = min(max(0, $audiotokens), $prompttokens);
+        $audioprice = self::lookup(self::AUDIO_TOKEN_PRICES, $model);
+        if ($audioprice === null) {
+            // A model with no audio price of its own bills audio as text.
+            $audiotokens = 0;
+        }
+        return ($prompttokens - $audiotokens) * $tokens[0]
+            + $audiotokens * (int) $audioprice
+            + max(0, $completiontokens) * $tokens[1];
     }
 
     /**

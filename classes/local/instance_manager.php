@@ -134,6 +134,11 @@ final class instance_manager {
             $data->minsources = max(0, min((int) $data->minsources, $given));
         }
 
+        if (property_exists($data, 'scoringguidance')) {
+            $guidance = trim(str_replace("\r\n", "\n", is_string($data->scoringguidance) ? $data->scoringguidance : ''));
+            $data->scoringguidance = $guidance === '' ? null : $guidance;
+        }
+
         if (property_exists($data, 'reviewbeforerelease')) {
             $data->reviewbeforerelease = empty($data->reviewbeforerelease) ? 0 : 1;
         }

@@ -180,7 +180,7 @@
                     {{#feedback}}
                     <ul class="mod-presenterai-feedback-criteria list-unstyled mt-2">
                         {{#criteria}}
-                        <li class="mb-2"><strong>{{{name}}}</strong>: {{scoretext}}{{#notcounted}} <span class="badge badge-info mod-presenterai-notcounted">{{#str}}feedback_criterion_notcounted, mod_presenterai{{/str}}</span>{{/notcounted}}{{#feedback}}<br>{{feedback}}{{/feedback}}</li>
+                        <li class="mb-2"><strong>{{{name}}}</strong>: {{scoretext}}{{#notcounted}} <span class="badge badge-info mod-presenterai-notcounted">{{#str}}feedback_criterion_notcounted, mod_presenterai{{/str}}</span>{{/notcounted}}{{#basis}}<br><small class="text-muted">{{basis}}</small>{{/basis}}{{#feedback}}<br>{{feedback}}{{/feedback}}</li>
                         {{/criteria}}
                     </ul>
                     {{#hasvisual}}

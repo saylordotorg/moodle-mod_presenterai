@@ -585,4 +585,49 @@ final class rubric_manager_test extends \advanced_testcase {
         $this->assertSame('élan', rubric_manager::normalise_name('ÉLAN'));
         $this->assertSame('', rubric_manager::normalise_name('   '));
     }
+
+    /**
+     * The audio flag (0.9.0, D36): kept on a spoken criterion, dropped from a visual one, absent when unset.
+     *
+     * @return void
+     */
+    public function test_audio_flag(): void {
+        $clean = rubric_manager::normalise_criteria([
+            ['name' => 'Delivery', 'audio' => true],
+            ['name' => 'Gestures', 'audio' => true, 'visual' => true],
+            ['name' => 'Language'],
+        ]);
+        $this->assertTrue($clean[0]['audio']);
+        $this->assertArrayNotHasKey('audio', $clean[1]);
+        $this->assertArrayNotHasKey('audio', $clean[2]);
+
+        // The speech presets' shared Delivery criterion is judged from the audio; nothing else is.
+        foreach (['informative', 'persuasive', 'entertain'] as $preset) {
+            $marked = array_values(array_filter(rubric_manager::preset_criteria($preset, true), fn($c) => !empty($c['audio'])));
+            $this->assertCount(1, $marked, $preset);
+            $this->assertSame('Delivery', $marked[0]['name']);
+        }
+        $this->assertEmpty(array_filter(rubric_manager::preset_criteria('general', false), fn($c) => !empty($c['audio'])));
+    }
+
+    /**
+     * The persuasive preset carries the SME's December 2026 rules (D38).
+     *
+     * @return void
+     */
+    public function test_persuasive_preset_rules(): void {
+        $byname = [];
+        foreach (rubric_manager::preset_criteria('persuasive', false) as $criterion) {
+            $byname[$criterion['name']] = array_column($criterion['levels'], 'description', 'score');
+        }
+        $this->assertStringContainsString('Fewer than three sources', $byname['Support and sources'][2]);
+        $support = $byname['Support and sources'];
+        $this->assertStringContainsString('more than one citation is missing its author or year', $support[3]);
+        $this->assertStringContainsString('attention-getting device', $byname['Introduction'][1]);
+        $this->assertStringContainsString('proposition', $byname['Introduction'][2]);
+        $this->assertStringContainsString('No signposted structure', $byname['Organization and transitions'][1]);
+        $this->assertStringContainsString('apply the information', $byname['Organization and transitions'][5]);
+        $this->assertStringContainsString('past tense', $byname['Language'][5]);
+        $this->assertStringContainsString('no call to action', $byname['Conclusion'][1]);
+    }
 }

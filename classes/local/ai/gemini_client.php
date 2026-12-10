@@ -49,6 +49,23 @@ class gemini_client extends openai_client {
     }
 
     /**
+     * Whether this client's model takes the temperature option. An allow list.
+     *
+     * Gemini 1.x and 2.x, and Gemini 3 up to 3.4, take it. Google says
+     * temperature is deprecated and ignored from Gemini 3.5 Flash-Lite and
+     * 3.6 Flash on, and that later models will refuse it with HTTP 400, so
+     * 3.5 and later, and any model id this doesn't recognise, get none.
+     * Leaving it out costs only the sampling setting; sending it to a model
+     * that refuses it would fail every call.
+     *
+     * @return bool
+     */
+    public function accepts_temperature(): bool {
+        $model = strtolower(trim($this->model));
+        return preg_match('/^(?:models\/)?gemini-(?:[12](?:[.-]|$)|3(?:\.[0-4])?(?:-|$))/', $model) === 1;
+    }
+
+    /**
      * Gemini 2.5 and later think by default, and thinking counts against the
      * output limit, so they are asked to think little. Earlier models don't
      * think and get nothing.

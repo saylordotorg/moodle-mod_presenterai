@@ -17,6 +17,9 @@
 namespace mod_presenterai\local;
 
 use mod_presenterai\local\ai\ai_exception;
+use mod_presenterai\local\ai\client_interface;
+use mod_presenterai\local\ai\gemini_audio_client;
+use mod_presenterai\local\ai\gemini_client;
 use mod_presenterai\local\ai\json_parser;
 use mod_presenterai\local\ai\rate_limiter;
 use mod_presenterai\local\ai\route_resolver;
@@ -38,6 +41,12 @@ use mod_presenterai\local\vision\visual_pipeline;
  * criteria that were written into the prompt (the allowlist), let the visual
  * pipeline gate the learner facing visual strings, and save through
  * score_manager::save_ai_score(), which owns precedence over a teacher's row.
+ *
+ * The scoring call asks a Gemini model that takes it for the site's scoring
+ * temperature (default 0), so the same transcript gets the same scores. A
+ * reply cut off or unreadable at that temperature is tried once more at the
+ * model's default, because at temperature 0 the same call fails the same way
+ * (D39).
  *
  * Failure has two shapes. A transient one (a 429, a 5xx, a timeout, the
  * plugin's own rate limiter, or the judge being unreachable) is thrown while
@@ -62,6 +71,19 @@ final class scorer {
 
     /** @var int Times a rate limited attempt is queued again after its retries run out, before it fails. */
     public const MAX_DEFERRALS = 3;
+
+    /** @var string The scoring temperature used when the setting has never been saved (D39). */
+    public const DEFAULT_TEMPERATURE = '0';
+
+    /** @var string A scoringtemperature value, besides blank, that means the model's own default. */
+    public const TEMPERATURE_MODEL_DEFAULT = 'default';
+
+    /**
+     * @var string The scoringtemperature setting's validation: blank, "default" in any case, or 0 to 2
+     * with up to two decimals. No flags after the closing slash: admin_setting_configtext only treats
+     * a type that ends in a slash as a pattern.
+     */
+    public const TEMPERATURE_PATTERN = '/^(?:|(?i:default)|[01](?:\.\d{1,2})?|2(?:\.0{1,2})?)\z/';
 
     /**
      * Score one recording.
@@ -214,6 +236,7 @@ final class scorer {
             'sources' => sources::parse($instance->sources ?? null),
             'minsources' => sources::required($instance),
             'previous' => self::previous($rec, $instance),
+            'guidance' => (string) ($instance->scoringguidance ?? ''),
         ]);
 
         $client = route_resolver::client_for(route_resolver::PURPOSE_SCORE);
@@ -233,17 +256,12 @@ final class scorer {
         if ($client->supports_json_schema()) {
             $opts['schema'] = $prompt['schema'];
         }
-        try {
-            $raw = $client->generate_text($prompt['system'], $prompt['user'], $opts);
-        } finally {
-            // A call that threw, or whose answer won't parse, still cost the prompt.
-            usage::record($client, usage::ACTION_SCORE, (int) $instance->id, (int) $rec->id, $userid);
+        $temperature = self::temperature_for($client);
+        if ($temperature !== null) {
+            $opts['temperature'] = $temperature;
         }
-
-        $decoded = json_parser::decode_object((string) $raw, ['criteria']);
-        if ($decoded === null || !is_array($decoded['criteria'])) {
-            throw new ai_exception('bad_response', false, 'The scoring response was not the expected JSON.');
-        }
+        // One rate limiter hit above covers both calls when the fallback runs.
+        $decoded = self::generate_scores($client, $prompt, $opts, (int) $instance->id, (int) $rec->id, $userid);
 
         $criteria = self::allowlist($decoded['criteria'], $prompted);
         if (empty($criteria)) {
@@ -253,6 +271,10 @@ final class scorer {
         // out shrinks the denominator no more than marking it not assessed does,
         // and the guard below counts it (0.8.3).
         $criteria = self::fill_missing($criteria, $prompted);
+        // 0.9.0 (D36): criteria marked "judged from the audio" are scored again
+        // from the recording's audio when the site allows it. It never fails
+        // the attempt: without the audio they keep the transcript's score.
+        $criteria = audio_criteria::apply($criteria, $prompted, $rec, $instance, $transcript);
         if (!self::enough_spoken_assessed($criteria)) {
             // Most likely the learner's own words told the model to drop their
             // weak criteria from the denominator. A teacher can grade it by hand.
@@ -298,6 +320,141 @@ final class scorer {
             $summaryout === null ? null : (string) $summaryout,
             (string) ($out['visualstatus'] ?? '')
         );
+    }
+
+    /**
+     * The site's scoring temperature, or null for the model's own default (D39).
+     *
+     * The setting is blank or "default" for the model's default, or a number
+     * from 0 to 2. A value never saved reads as DEFAULT_TEMPERATURE, and
+     * anything else stored there is treated as blank, so a bad value can't
+     * reach a provider.
+     *
+     * @return float|null
+     */
+    public static function configured_temperature(): ?float {
+        $value = get_config('mod_presenterai', 'scoringtemperature');
+        $value = $value === false ? self::DEFAULT_TEMPERATURE : trim((string) $value);
+        if ($value === '' || strcasecmp($value, self::TEMPERATURE_MODEL_DEFAULT) === 0) {
+            return null;
+        }
+        if (preg_match(self::TEMPERATURE_PATTERN, $value) !== 1) {
+            return null;
+        }
+        return (float) $value;
+    }
+
+    /**
+     * The temperature to ask the scoring client for, or null to send none.
+     *
+     * Only a Gemini model that takes the option gets one: the consistency test
+     * behind D39 was run on Gemini 3.1 Flash-Lite, and the other routes keep
+     * their defaults.
+     *
+     * @param client_interface $client The scoring client.
+     * @return float|null
+     */
+    public static function temperature_for(client_interface $client): ?float {
+        if (!$client instanceof gemini_client || !$client->accepts_temperature()) {
+            return null;
+        }
+        return self::configured_temperature();
+    }
+
+    /**
+     * Whether a scoring failure at a set temperature is worth one more call at the model's default (D39).
+     *
+     * A reply cut off at the output limit, or one that came back empty or
+     * unreadable, may be the model looping, which at temperature 0 happens
+     * again on every identical call. So does a 4xx that names temperature,
+     * from a model that has stopped taking it. Everything else, a refusal, a
+     * rate limit, a 5xx, a timeout, a missing key, is not about the sampling
+     * and keeps its usual handling.
+     *
+     * The test is the reason only. Token counts aren't used: on a cut off
+     * Gemini reply the reported output tokens can be far below the limit.
+     *
+     * @param ai_exception $e The failure.
+     * @return bool
+     */
+    public static function retry_at_default_temperature(ai_exception $e): bool {
+        if (in_array($e->reason, [ai_exception::TRUNCATED, ai_exception::BAD_RESPONSE], true)) {
+            return true;
+        }
+        return $e->reason === ai_exception::HTTP_4XX && stripos((string) $e->debuginfo, 'temperature') !== false;
+    }
+
+    /**
+     * Call the scoring model and decode its answer, with one fallback at the model's default temperature.
+     *
+     * Each call is a usage row, whether it succeeded or threw. The fallback
+     * runs at most once, only when a temperature was set, and only for the
+     * failures retry_at_default_temperature() names. If it fails too, its
+     * failure is the one handled, as any scoring failure is.
+     *
+     * @param client_interface $client The scoring client.
+     * @param array $prompt scoring_prompt::build()'s result.
+     * @param array $opts The client options, perhaps with 'temperature'.
+     * @param int $instanceid The presenterai id, for the usage row.
+     * @param int $recordingid The recording id, for the usage row and the log.
+     * @param int $userid The learner, for the usage row.
+     * @return array The decoded answer, with a 'criteria' list.
+     * @throws ai_exception
+     */
+    private static function generate_scores(
+        client_interface $client,
+        array $prompt,
+        array $opts,
+        int $instanceid,
+        int $recordingid,
+        int $userid
+    ): array {
+        try {
+            return self::generate_once($client, $prompt, $opts, $instanceid, $recordingid, $userid);
+        } catch (ai_exception $e) {
+            if (!array_key_exists('temperature', $opts) || !self::retry_at_default_temperature($e)) {
+                throw $e;
+            }
+            mtrace('PresenterAI scoring: recording ' . $recordingid . ' got no usable reply at temperature '
+                . (float) $opts['temperature'] . ' (' . clean_param($e->reason, PARAM_ALPHANUMEXT)
+                . '); trying once at the model default.');
+        }
+        unset($opts['temperature']);
+        return self::generate_once($client, $prompt, $opts, $instanceid, $recordingid, $userid);
+    }
+
+    /**
+     * One scoring call: generate, record the usage, decode.
+     *
+     * @param client_interface $client The scoring client.
+     * @param array $prompt scoring_prompt::build()'s result.
+     * @param array $opts The client options.
+     * @param int $instanceid The presenterai id.
+     * @param int $recordingid The recording id.
+     * @param int $userid The learner.
+     * @return array The decoded answer.
+     * @throws ai_exception
+     */
+    private static function generate_once(
+        client_interface $client,
+        array $prompt,
+        array $opts,
+        int $instanceid,
+        int $recordingid,
+        int $userid
+    ): array {
+        try {
+            $raw = $client->generate_text($prompt['system'], $prompt['user'], $opts);
+        } finally {
+            // A call that threw, or whose answer won't parse, still cost the prompt.
+            usage::record($client, usage::ACTION_SCORE, $instanceid, $recordingid, $userid);
+        }
+
+        $decoded = json_parser::decode_object((string) $raw, ['criteria']);
+        if ($decoded === null || !is_array($decoded['criteria'])) {
+            throw new ai_exception('bad_response', false, 'The scoring response was not the expected JSON.');
+        }
+        return $decoded;
     }
 
     /**
@@ -494,6 +651,12 @@ final class scorer {
             if ($label !== '') {
                 $out[$key]['level'] = $label;
             }
+            // Where an audio criterion's score came from (D36), set by audio_criteria only.
+            $bases = [audio_criteria::BASIS_AUDIO, audio_criteria::BASIS_TRANSCRIPT];
+            if (!empty($def['audio']) && in_array($entry['basis'] ?? null, $bases, true)) {
+                $out[$key]['basis'] = $entry['basis'];
+                $out[$key]['provisional'] = !empty($entry['provisional']);
+            }
         }
         return array_values($out);
     }
@@ -534,13 +697,22 @@ final class scorer {
         // The separate audio track when there is one, else the recording, cut
         // into segments under the service's limit when it's needed and ffmpeg
         // is there to do it (transcription_source).
-        $limit = $stt->route() === 'openai' ? stt_client::OPENAI_MAX_BYTES : 0;
+        $limit = 0;
+        if ($stt->route() === 'openai') {
+            $limit = stt_client::OPENAI_MAX_BYTES;
+        } else if ($stt->route() === 'gemini') {
+            $limit = gemini_audio_client::MAX_INLINE_BYTES;
+        }
         $prepared = transcription_source::prepare($rec, $limit);
         $texts = [];
         $model = $stt->model();
         try {
             foreach ($prepared['files'] as $file) {
-                $result = $stt->transcribe($file['path'], $file['mime']);
+                // The audio track is stored as WebM and labelled video/webm; it's audio.
+                $mime = $prepared['source'] === transcription_source::SOURCE_AUDIO
+                    ? gemini_audio_client::audio_mime($file['mime'])
+                    : $file['mime'];
+                $result = $stt->transcribe($file['path'], $mime);
                 $model = (string) ($result['model'] ?? $model);
                 $text = trim((string) ($result['text'] ?? ''));
                 if ($text !== '') {

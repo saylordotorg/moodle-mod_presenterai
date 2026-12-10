@@ -39,9 +39,10 @@ namespace mod_presenterai\local\ai;
  * An explicit route that is not configured resolves to null: no silent
  * fallback to another vendor that the admin did not choose.
  *
- * Transcription is separate and never core: the sttendpoint setting with its
- * own key when set, otherwise OpenAI's endpoint with the OpenAI key, otherwise
- * none. A site with scoring and no transcription cannot score anything, so
+ * Transcription is separate and never core: Gemini with the Gemini key when
+ * sttroute says so (D37); otherwise the sttendpoint setting with its own key
+ * when set, otherwise OpenAI's endpoint with the OpenAI key, otherwise none.
+ * A site with scoring and no transcription cannot score anything, so
  * accepts_recordings() refuses new attempts there rather than letting each
  * one fail at scoring time (plan 5.1).
  *
@@ -79,6 +80,12 @@ class route_resolver {
 
     /** @var stt_interface|null The stt double. */
     private static ?stt_interface $teststt = null;
+
+    /** @var bool Whether an audio client double is installed. */
+    private static bool $hastestaudio = false;
+
+    /** @var gemini_audio_client|null The audio client double. */
+    private static ?gemini_audio_client $testaudio = null;
 
     /**
      * The client for a purpose, or null when none is configured.
@@ -160,6 +167,12 @@ class route_resolver {
             return self::$teststt;
         }
         $model = trim((string) get_config('mod_presenterai', 'sttmodel'));
+        if (self::stt_route() === 'gemini') {
+            // D37: transcription by a Gemini model with the Gemini key. An
+            // explicit choice, so no fallback to another service.
+            $key = secrets::get('geminiapikey');
+            return $key === '' ? null : new gemini_stt_client(new gemini_audio_client($key, gemini_stt_client::model_for($model)));
+        }
         $endpoint = trim((string) get_config('mod_presenterai', 'sttendpoint'));
         if ($endpoint !== '') {
             return new stt_client($endpoint, secrets::get('sttapikey'), $model);
@@ -169,6 +182,41 @@ class route_resolver {
             return new stt_client(stt_client::OPENAI_ENDPOINT, $openaikey, $model);
         }
         return null;
+    }
+
+    /**
+     * The transcription route setting: '' for automatic, or 'gemini'.
+     *
+     * @return string
+     */
+    public static function stt_route(): string {
+        return (string) get_config('mod_presenterai', 'sttroute') === 'gemini' ? 'gemini' : '';
+    }
+
+    /**
+     * The client that scores criteria from the recording's audio (D36), or null.
+     *
+     * Null unless the site turned audio scoring on and holds a Gemini key, and
+     * null when scoring runs on Moodle core AI: an admin who picks core has
+     * chosen to keep learner content inside core (D26), and that covers this.
+     *
+     * @return gemini_audio_client|null
+     */
+    public static function audio_client(): ?gemini_audio_client {
+        if (self::$hastestaudio) {
+            return self::$testaudio;
+        }
+        if ((int) get_config('mod_presenterai', 'audioscoring') !== 1) {
+            return null;
+        }
+        if (self::configured_route() === 'core' || self::scoring_on_core()) {
+            return null;
+        }
+        $key = secrets::get('geminiapikey');
+        if ($key === '') {
+            return null;
+        }
+        return new gemini_audio_client($key, trim((string) get_config('mod_presenterai', 'audioscoringmodel')));
     }
 
     /**
@@ -290,6 +338,18 @@ class route_resolver {
     }
 
     /**
+     * Install an audio scoring client double (tests only). Null makes audio scoring resolve to none.
+     *
+     * @param gemini_audio_client|null $client The double, or null.
+     * @return void
+     */
+    public static function set_test_audio(?gemini_audio_client $client): void {
+        self::require_unit_test();
+        self::$hastestaudio = true;
+        self::$testaudio = $client;
+    }
+
+    /**
      * Remove every double.
      *
      * @return void
@@ -299,6 +359,8 @@ class route_resolver {
         self::$testclients = [];
         self::$hasteststt = false;
         self::$teststt = null;
+        self::$hastestaudio = false;
+        self::$testaudio = null;
     }
 
     /**

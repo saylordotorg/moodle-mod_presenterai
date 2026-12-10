@@ -700,6 +700,16 @@ class mod_presenterai_mod_form extends moodleform_mod {
         $mform->setType('minsources', PARAM_INT);
         $mform->setDefault('minsources', 0);
         $mform->addHelpButton('minsources', 'minsources', 'mod_presenterai');
+
+        // 0.9.0 (D38): notes and scored examples for the AI, from the teacher or a subject matter expert.
+        $mform->addElement(
+            'textarea',
+            'scoringguidance',
+            get_string('scoringguidance', 'mod_presenterai'),
+            ['rows' => 8, 'cols' => 80]
+        );
+        $mform->setType('scoringguidance', PARAM_TEXT);
+        $mform->addHelpButton('scoringguidance', 'scoringguidance', 'mod_presenterai');
     }
 
     /**

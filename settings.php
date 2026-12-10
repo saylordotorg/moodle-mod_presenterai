@@ -339,6 +339,19 @@ if ($ADMIN->fulltree) {
         PARAM_RAW_TRIMMED
     ));
 
+    // Scoring temperature (D39). Sent only to a Gemini scoring model that
+    // takes it; blank or "default" leaves the model's own default. A reply
+    // cut off at the set temperature is tried once more at the default.
+    $settings->add(new admin_setting_configtext(
+        'mod_presenterai/scoringtemperature',
+        get_string('scoringtemperature', 'mod_presenterai'),
+        get_string('scoringtemperature_desc', 'mod_presenterai'),
+        \mod_presenterai\local\scorer::DEFAULT_TEMPERATURE,
+        \mod_presenterai\local\scorer::TEMPERATURE_PATTERN,
+        8
+    ));
+    $settings->hide_if('mod_presenterai/scoringtemperature', 'mod_presenterai/airoute', 'in', 'claude|openai|compatible|core');
+
     // Each vendor's fields are hidden when the route names a different one.
     // Under auto every keyed vendor can still be used. Under core (D26) only
     // the OpenAI key is, for transcription, so the rest are hidden there.
@@ -364,6 +377,16 @@ if ($ADMIN->fulltree) {
         'mod_presenterai/sttheading',
         get_string('sttheading', 'mod_presenterai'),
         get_string('sttheading_desc', 'mod_presenterai')
+    ));
+    $settings->add(new admin_setting_configselect(
+        'mod_presenterai/sttroute',
+        get_string('sttroute', 'mod_presenterai'),
+        get_string('sttroute_desc', 'mod_presenterai'),
+        '',
+        [
+            '' => get_string('sttroute_auto', 'mod_presenterai'),
+            'gemini' => get_string('sttroute_gemini', 'mod_presenterai'),
+        ]
     ));
     $settings->add(new \mod_presenterai\admin\setting_endpoint(
         'mod_presenterai/sttendpoint',
@@ -396,6 +419,34 @@ if ($ADMIN->fulltree) {
         0
     ));
     $settings->hide_if('mod_presenterai/sttwarm', 'mod_presenterai/sttendpoint', 'eq', '');
+
+    // Scoring from audio (0.9.0, D36).
+    $settings->add(new admin_setting_heading(
+        'mod_presenterai/audioscoringheading',
+        get_string('audioscoringheading', 'mod_presenterai'),
+        get_string('audioscoringheading_desc', 'mod_presenterai')
+    ));
+    $settings->add(new admin_setting_configcheckbox(
+        'mod_presenterai/audioscoring',
+        get_string('audioscoring', 'mod_presenterai'),
+        get_string('audioscoring_desc', 'mod_presenterai'),
+        0
+    ));
+    $settings->add(new admin_setting_configtext(
+        'mod_presenterai/audioscoringmodel',
+        get_string('audioscoringmodel', 'mod_presenterai'),
+        get_string('audioscoringmodel_desc', 'mod_presenterai'),
+        '',
+        PARAM_RAW_TRIMMED
+    ));
+    $settings->add(new admin_setting_configcheckbox(
+        'mod_presenterai/audioprovisional',
+        get_string('audioprovisional', 'mod_presenterai'),
+        get_string('audioprovisional_desc', 'mod_presenterai'),
+        1
+    ));
+    $settings->hide_if('mod_presenterai/audioscoringmodel', 'mod_presenterai/audioscoring', 'notchecked');
+    $settings->hide_if('mod_presenterai/audioprovisional', 'mod_presenterai/audioscoring', 'notchecked');
 
     // Optional. With ffmpeg the server can take the audio out of a video that
     // has no separate audio track, and cut a recording that's still over the

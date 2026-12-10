@@ -2,7 +2,18 @@
 
 An activity module in which a learner records a video or audio presentation in the browser, optionally presents a PDF slide deck while speaking, and receives a transcript, a rubric score and written per criterion feedback.
 
-> **Status: v0.8.3 (beta).** It's ready to try on a test or staging site. It isn't in the Moodle plugins directory yet, and it's English only for now. 0.5.0 added the importer for SOLA's old speech tool (a command line tool, see [the runbook](docs/MIGRATION-RUNBOOK.md)). 0.5.1 stores the S3 secret encrypted. 0.5.2 answers the Moodle plugins directory review: a LICENSE file, explicit capability checks, stricter parameter types and database calls, and the model prompts and rubric defaults read through Moodle's string API. 0.5.3 keeps developer-only files out of the release ZIP and takes a developer's local paths out of the design docs. Releases, each with a ZIP and notes, are on the [releases page](https://github.com/saylordotorg/moodle-mod_presenterai/releases).
+> **Status: v0.9.0 (beta).** It's ready to try on a test or staging site. It isn't in the Moodle plugins directory yet, and it's English only for now. 0.5.0 added the importer for SOLA's old speech tool (a command line tool, see [the runbook](docs/MIGRATION-RUNBOOK.md)). 0.5.1 stores the S3 secret encrypted. 0.5.2 answers the Moodle plugins directory review: a LICENSE file, explicit capability checks, stricter parameter types and database calls, and the model prompts and rubric defaults read through Moodle's string API. 0.5.3 keeps developer-only files out of the release ZIP and takes a developer's local paths out of the design docs. Releases, each with a ZIP and notes, are on the [releases page](https://github.com/saylordotorg/moodle-mod_presenterai/releases).
+
+## What's new in 0.9.0
+
+From a speaking SME's review of AI scores against her own. One new column (`presenterai.scoringguidance`) and six new site settings. Apart from the scoring temperature on Gemini (below), nothing changes on upgrade until a setting or field is used.
+
+- **Delivery can be scored from the recording's audio.** Turn on "Score audio criteria from the recording" and a Gemini model listens to the audio track and scores the criteria marked "Judged from the audio" (the Delivery criterion of the built-in speech rubrics): pace, pauses, fillers, vocal variety and clarity. An accent is never a fault. If the audio can't be used, the transcript's score stands and the feedback says so. Scores from audio can be shown as provisional. DECISIONS.md D36.
+- **Transcription can use Gemini.** A new "Transcription service" setting sends the audio to a Gemini model instead of Whisper, keeping fillers. D37.
+- **Scoring guidance for the AI.** An activity can carry short notes and scored speech excerpts from the teacher or an SME, added to every scoring prompt for it. D38.
+- **Clearer persuasive rubric levels**: limits for fewer than three sources and missing authors or years, what earns a 1 on the opening, structure and closing, application suggestions for a 5 on organization, and past-tense citations for a 5 on language. Every rubric with levels now gives 5 when every part of the level 5 description is met.
+- **Steadier scores on Gemini.** A new "Scoring temperature" setting (default 0) is sent to a Gemini scoring model that accepts it, so scoring the same transcript again gives the same scores. In a test of 20 speeches scored 3 times each on Gemini 3.1 Flash-Lite, every rerun matched on every criterion, at the same cost. If a reply at that temperature is cut off or can't be read, scoring tries once more at the model's default. Leave the setting blank, or enter "default", to use the model's own default. Gemini 3.5 and later ignore temperature, so they never get it, and other AI services never do either. D39.
+- **Audio input is priced in the spend log** at Gemini's audio rate, and Gemini 3 Flash Preview now has a price in the spend log.
 
 ## What's new in 0.8.3
 
