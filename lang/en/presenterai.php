@@ -1233,6 +1233,12 @@ $string['sources'] = 'Sources for learners';
 $string['sources_help'] = 'The sources learners should use in their speech, one per line, written as a full citation: the author or organization, the year, the title and a link, for example: Centers for Disease Control and Prevention. (2024). About sleep. https://www.cdc.gov/sleep/about/
 
 Learners see the list before they record, and the AI is told it, so it can check that a learner cited these sources with their author and year. Leave it empty to let learners choose their own sources. Up to 10 sources.';
+$string['sources_fb_enough'] = 'You cited {$a->cited} of the assigned sources by name: {$a->names}.';
+$string['sources_fb_more'] = 'To reach {$a->required}, name more of the assigned sources aloud, with their year. Not cited yet: {$a->missing}.';
+$string['sources_fb_none'] = 'None of the assigned sources was named in your speech. Name each source aloud with its author or organization and its year, so the audience can see where your evidence comes from.';
+$string['sources_fb_noyear'] = 'Give the year with each one, as in "In 2024, the CDC reported...". No year was given for: {$a->noyear}.';
+$string['sources_fb_short'] = 'You cited {$a->cited} of the {$a->required} assigned sources you needed to cite: {$a->names}.';
+$string['sources_fb_vague'] = 'You made claims such as "studies show" without naming any of the assigned sources. Name each source aloud with its author or organization and its year, so the audience can see where your evidence comes from.';
 $string['sources_intro'] = 'Use these sources in your speech. Cite each one aloud with its author or organization and its year.';
 $string['sources_intro_min'] = 'Cite at least {$a->min} of these {$a->count} sources in your speech. Cite each one aloud with its author or organization and its year.';
 $string['sourcesheading'] = 'Sources';
