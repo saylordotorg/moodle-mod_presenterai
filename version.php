@@ -25,7 +25,7 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'mod_presenterai';
-$plugin->version   = 2026120901;
+$plugin->version   = 2026121101;
 $plugin->release   = '0.9.0';
 $plugin->maturity  = MATURITY_BETA;
 

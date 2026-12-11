@@ -443,7 +443,9 @@ final class scoring_prompt_test extends \basic_testcase {
         }
 
         $items = scoring_prompt::schema(false)['properties']['criteria']['items'];
-        $this->assertSame(['name', 'score', 'feedback', 'assessed'], $items['required']);
+        // 0.9.1: the evidence comes before the score, so the model writes its quotes first.
+        $this->assertSame(['name', 'evidence', 'score', 'feedback', 'assessed'], $items['required']);
+        $this->assertSame(['name', 'evidence', 'score', 'feedback', 'assessed'], array_keys($items['properties']));
         $this->assertSame('integer', $items['properties']['score']['type']);
         $this->assertSame('boolean', $items['properties']['assessed']['type']);
     }
@@ -517,5 +519,50 @@ final class scoring_prompt_test extends \basic_testcase {
         $this->assertSame(['criteria'], array_keys($built['schema']['schema']['properties']));
         $this->assertSame(['criteria'], $built['schema']['schema']['required']);
         $this->assertFalse($built['schema']['schema']['additionalProperties']);
+    }
+    /**
+     * Every scoring prompt asks for the quotes first, and the audio schema does not carry them (0.9.1).
+     *
+     * @return void
+     */
+    public function test_evidence_is_asked_for_before_the_score(): void {
+        $built = scoring_prompt::build($this->inputs());
+        $this->assertStringContainsString('QUOTE BEFORE YOU SCORE', $built['system']);
+        $this->assertStringContainsString('"evidence":"..."', $built['system']);
+        $items = $built['schema']['schema']['properties']['criteria']['items']['properties'];
+        $this->assertSame('name', array_keys($items)[0]);
+        $this->assertSame('evidence', array_keys($items)[1]);
+        $this->assertSame('score', array_keys($items)[2]);
+
+        $audio = scoring_prompt::build_audio($this->inputs());
+        $audioitems = $audio['schema']['schema']['properties']['criteria']['items'];
+        $this->assertArrayNotHasKey('evidence', $audioitems['properties']);
+        $this->assertSame(['name', 'score', 'feedback', 'assessed'], $audioitems['required']);
+    }
+
+    /**
+     * A level's example is printed under the level, once the rubric carries one, and not otherwise (0.9.1).
+     *
+     * @return void
+     */
+    public function test_level_examples_go_under_their_level(): void {
+        $levels = [];
+        foreach ([5 => 'Excellent', 4 => 'Proficient', 3 => 'Developing', 2 => 'Beginning', 1 => 'Not yet'] as $score => $label) {
+            $levels[] = ['score' => $score, 'label' => $label, 'description' => "Level {$score} text"];
+        }
+        $plain = scoring_prompt::build($this->inputs(['criteria' => [
+            ['name' => 'Introduction', 'description' => 'Opening', 'max_score' => 5, 'levels' => $levels],
+        ]]));
+        $this->assertStringNotContainsString('Example:', $plain['system']);
+        $this->assertStringNotContainsString('Some levels are followed by an Example line', $plain['system']);
+
+        $levels[2]['example'] = '"Hi everyone, today I will talk about bike lanes."';
+        $with = scoring_prompt::build($this->inputs(['criteria' => [
+            ['name' => 'Introduction', 'description' => 'Opening', 'max_score' => 5,
+                'levels' => rubric_manager::normalise_levels($levels)],
+        ]]));
+        $this->assertStringContainsString("  3 Developing: Level 3 text\n     Example: \"Hi everyone, today I will talk about bike lanes.\"\n", $with['system']);
+        $this->assertSame(1, substr_count($with['system'], 'Example: '));
+        $this->assertStringContainsString('Some levels are followed by an Example line', $with['system']);
     }
 }

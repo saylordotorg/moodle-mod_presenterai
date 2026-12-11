@@ -158,6 +158,7 @@ final class scoring_prompt {
 
         $rubriclines = [];
         $haslevels = false;
+        $hasexamples = false;
         foreach ($criteria as $criterion) {
             $name = (string) ($criterion['name'] ?? '');
             $description = (string) ($criterion['description'] ?? '');
@@ -170,6 +171,11 @@ final class scoring_prompt {
                 foreach ($levels as $level) {
                     $text = $level['description'] !== '' ? ': ' . $level['description'] : '';
                     $rubriclines[] = "  {$level['score']} {$level['label']}{$text}";
+                    // 0.9.1: a level may carry a short example, on the line under it.
+                    if (!empty($level['example'])) {
+                        $rubriclines[] = '     Example: ' . $level['example'];
+                        $hasexamples = true;
+                    }
                 }
             }
         }
@@ -178,8 +184,11 @@ final class scoring_prompt {
         if ($haslevels) {
             $rubriclines[] = "\n" . prompt_text::get('prompt:scoring_levels');
         }
+        if ($hasexamples) {
+            $rubriclines[] = "\n" . prompt_text::get('prompt:scoring_examples');
+        }
 
-        $shape = '{"criteria":[{"name":"...","score":3,"feedback":"...","assessed":true}], '
+        $shape = '{"criteria":[{"name":"...","evidence":"...","score":3,"feedback":"...","assessed":true}], '
             . '"overall":"...", "tips":["...","...","..."]';
         if ($wantsummary) {
             $shape .= ', "visual_summary":"..."';
@@ -189,7 +198,8 @@ final class scoring_prompt {
         // Every rubric, whatever its criteria (0.8.0, D32). The actionable rule
         // took in the old self-paced (no instructor) rule, so there's one rule
         // about evidence and next steps, not two that overlap.
-        $quality = "\n\n" . prompt_text::get('prompt:scoring_actionable')
+        $quality = "\n\n" . prompt_text::get('prompt:scoring_evidence')
+            . "\n\n" . prompt_text::get('prompt:scoring_actionable')
             . "\n\n" . prompt_text::get('prompt:scoring_substance')
             . "\n\n" . prompt_text::get('prompt:scoring_fairness');
 
@@ -292,7 +302,7 @@ final class scoring_prompt {
         $transcript = \core_text::substr(trim((string) ($p['transcript'] ?? '')), 0, self::MAX_TRANSCRIPT_CHARS);
         $user = "<transcript>\n" . self::fence($transcript) . "\n</transcript>\n\n" . prompt_text::get('prompt:audio_usermessage');
 
-        $schema = self::schema(false);
+        $schema = self::schema(false, false);
         $schema['properties'] = ['criteria' => $schema['properties']['criteria']];
         $schema['required'] = ['criteria'];
 
@@ -361,21 +371,28 @@ final class scoring_prompt {
      * The response schema.
      *
      * @param bool $wantsummary Whether visual_summary is asked for.
+     * @param bool $withevidence Whether each criterion has an "evidence" field, ahead of its score (0.9.1).
+     *     The model writes properties in the order given, so the quotes come before the score they support.
      * @return array A JSON schema as a PHP array.
      */
-    public static function schema(bool $wantsummary): array {
+    public static function schema(bool $wantsummary, bool $withevidence = true): array {
+        $criterion = [
+            'name' => ['type' => 'string'],
+            'evidence' => ['type' => 'string'],
+            'score' => ['type' => 'integer'],
+            'feedback' => ['type' => 'string'],
+            'assessed' => ['type' => 'boolean'],
+        ];
+        if (!$withevidence) {
+            unset($criterion['evidence']);
+        }
         $properties = [
             'criteria' => [
                 'type' => 'array',
                 'items' => [
                     'type' => 'object',
-                    'properties' => [
-                        'name' => ['type' => 'string'],
-                        'score' => ['type' => 'integer'],
-                        'feedback' => ['type' => 'string'],
-                        'assessed' => ['type' => 'boolean'],
-                    ],
-                    'required' => ['name', 'score', 'feedback', 'assessed'],
+                    'properties' => $criterion,
+                    'required' => array_keys($criterion),
                     'additionalProperties' => false,
                 ],
             ],

@@ -203,6 +203,20 @@ final class scorer {
             throw new ai_exception('bad_response', false, 'No criterion left to score.');
         }
 
+        // 0.9.1: a criterion flagged 'sources' is scored in code from the assigned sources
+        // (source_scoring), so the model is not asked for it.
+        $sourcelist = sources::parse($instance->sources ?? null);
+        $bycode = [];
+        foreach ($prompted as $key => $criterion) {
+            if (source_scoring::applies($criterion, $sourcelist)) {
+                $bycode[$key] = $criterion;
+            }
+        }
+        $asked = array_diff_key($prompted, $bycode);
+        if (empty($asked)) {
+            throw new ai_exception('bad_response', false, 'No criterion left to score.');
+        }
+
         $slides = slide_context::build($rec, $instance, $ctx, $course);
         $visualblock = '';
         if ($evidenceok) {
@@ -223,7 +237,7 @@ final class scorer {
 
         $prompt = scoring_prompt::build([
             'transcript' => $transcript,
-            'criteria' => array_values($prompted),
+            'criteria' => array_values($asked),
             'level' => (string) ($instance->speakinglevel ?? ''),
             'ptype' => (string) ($instance->ptype ?? ''),
             'topictitle' => self::topic_title($rec),
@@ -233,7 +247,7 @@ final class scorer {
             'slides' => (string) $slides['text'],
             'visualblock' => $visualblock,
             'wantsummary' => $evidenceok && $visualblock !== '',
-            'sources' => sources::parse($instance->sources ?? null),
+            'sources' => $sourcelist,
             'minsources' => sources::required($instance),
             'previous' => self::previous($rec, $instance),
             'guidance' => (string) ($instance->scoringguidance ?? ''),
@@ -263,14 +277,15 @@ final class scorer {
         // One rate limiter hit above covers both calls when the fallback runs.
         $decoded = self::generate_scores($client, $prompt, $opts, (int) $instance->id, (int) $rec->id, $userid);
 
-        $criteria = self::allowlist($decoded['criteria'], $prompted);
+        $criteria = self::allowlist($decoded['criteria'], $asked);
         if (empty($criteria)) {
             throw new ai_exception('bad_response', false, 'The scoring response named no rubric criterion.');
         }
         // A spoken criterion the reply left out is not assessed, so leaving one
         // out shrinks the denominator no more than marking it not assessed does,
         // and the guard below counts it (0.8.3).
-        $criteria = self::fill_missing($criteria, $prompted);
+        $criteria = self::fill_missing($criteria, $asked);
+        $criteria = self::add_code_scored($criteria, $bycode, $prompted, $transcript, $sourcelist, sources::required($instance));
         // 0.9.0 (D36): criteria marked "judged from the audio" are scored again
         // from the recording's audio when the site allows it. It never fails
         // the attempt: without the audio they keep the transcript's score.
@@ -529,6 +544,53 @@ final class scorer {
             ];
         }
         return array_values($out);
+    }
+
+    /**
+     * Put the criteria scored in code among the model's, in rubric order (0.9.1).
+     *
+     * @param array $criteria The allowlisted criteria for the ones the model scored.
+     * @param array $bycode normalized name => resolved rubric criterion, the ones scored in code.
+     * @param array $prompted normalized name => resolved rubric criterion, all of them.
+     * @param string $transcript The transcript.
+     * @param string[] $sourcelist The assigned sources.
+     * @param int $required How many of them the learner must cite.
+     * @return array[] The criteria, in the order of $prompted.
+     */
+    private static function add_code_scored(
+        array $criteria,
+        array $bycode,
+        array $prompted,
+        string $transcript,
+        array $sourcelist,
+        int $required
+    ): array {
+        if (empty($bycode)) {
+            return $criteria;
+        }
+        $bykey = [];
+        foreach ($criteria as $criterion) {
+            $bykey[rubric_manager::normalise_name((string) $criterion['name'])] = $criterion;
+        }
+        foreach ($bycode as $key => $def) {
+            $result = source_scoring::score($def, $transcript, $sourcelist, $required);
+            $bykey[$key] = [
+                'name' => (string) $def['name'],
+                'score' => (int) $result['score'],
+                'max_score' => max(1, (int) $def['max_score']),
+                'feedback' => (string) $result['feedback'],
+                'assessed' => true,
+                'visual' => false,
+                'counts' => !empty($def['counts']),
+            ];
+        }
+        $out = [];
+        foreach (array_keys($prompted) as $key) {
+            if (isset($bykey[$key])) {
+                $out[] = $bykey[$key];
+            }
+        }
+        return $out;
     }
 
     /**

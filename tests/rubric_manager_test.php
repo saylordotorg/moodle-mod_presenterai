@@ -630,4 +630,35 @@ final class rubric_manager_test extends \advanced_testcase {
         $this->assertStringContainsString('past tense', $byname['Language'][5]);
         $this->assertStringContainsString('no call to action', $byname['Conclusion'][1]);
     }
+    /**
+     * A level's example and a criterion's sources flag survive cleaning, and a rubric without them reads as before (0.9.1).
+     *
+     * @return void
+     */
+    public function test_level_examples_and_sources_flag(): void {
+        $levels = [];
+        foreach ([5, 4, 3, 2, 1] as $score) {
+            $levels[] = ['score' => $score, 'label' => 'L' . $score, 'description' => 'D' . $score];
+        }
+        $plain = rubric_manager::normalise_criteria(json_encode([
+            ['name' => 'Support', 'description' => 'd', 'max_score' => 5, 'visual' => false, 'levels' => $levels],
+        ]));
+        $this->assertArrayNotHasKey('sources', $plain[0]);
+        $this->assertArrayNotHasKey('example', $plain[0]['levels'][2]);
+
+        $levels[2]['example'] = "  Names   two sources\nwithout a year.  ";
+        $levels[3]['example'] = str_repeat('x', 900);
+        $levels[4]['example'] = '   ';
+        $clean = rubric_manager::normalise_criteria(json_encode([
+            ['name' => 'Support', 'description' => 'd', 'max_score' => 5, 'sources' => true, 'levels' => $levels],
+            ['name' => 'Body', 'description' => 'd', 'max_score' => 5, 'visual' => true, 'sources' => true],
+            ['name' => 'Delivery', 'description' => 'd', 'max_score' => 5, 'audio' => true, 'sources' => true],
+        ]));
+        $this->assertTrue($clean[0]['sources']);
+        $this->assertSame('Names two sources without a year.', $clean[0]['levels'][2]['example']);
+        $this->assertSame(rubric_manager::MAX_EXAMPLE_CHARS, \core_text::strlen($clean[0]['levels'][3]['example']));
+        $this->assertArrayNotHasKey('example', $clean[0]['levels'][4]);
+        $this->assertArrayNotHasKey('sources', $clean[1], 'A visual criterion is never scored from the sources.');
+        $this->assertArrayNotHasKey('sources', $clean[2], 'An audio criterion is never scored from the sources.');
+    }
 }

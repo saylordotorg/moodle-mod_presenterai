@@ -115,6 +115,9 @@ final class rubric_manager {
     /** @var int The maximum of a criterion that has written levels. */
     public const LEVELS_MAX_SCORE = 5;
 
+    /** @var int Most characters kept from a level's example (0.9.1). */
+    public const MAX_EXAMPLE_CHARS = 400;
+
     /**
      * @var string[] The preset criteria judged from the recording's audio when
      * the site scores audio (0.9.0, D36): the shared Delivery criterion.
@@ -522,6 +525,11 @@ final class rubric_manager {
             if (!empty($entry['audio']) && !$clean['visual']) {
                 $clean['audio'] = true;
             }
+            // 0.9.1: a spoken criterion about the assigned sources may be scored in code
+            // (source_scoring), from the activity's source list. Stored only when set.
+            if (!empty($entry['sources']) && !$clean['visual'] && empty($clean['audio'])) {
+                $clean['sources'] = true;
+            }
             $levels = self::normalise_levels($entry['levels'] ?? null);
             if ($levels !== null) {
                 $clean['max_score'] = self::LEVELS_MAX_SCORE;
@@ -569,6 +577,14 @@ final class rubric_manager {
                     ? trim((string) $level['description'])
                     : '',
             ];
+            // 0.9.1: an optional short example of a speech at this level, for the prompt only.
+            // Stored only when there is one, so a rubric without examples reads and saves as before.
+            $example = isset($level['example']) && is_scalar($level['example'])
+                ? trim((string) preg_replace('/\s+/u', ' ', (string) $level['example']))
+                : '';
+            if ($example !== '') {
+                $byscore[$score]['example'] = \core_text::substr($example, 0, self::MAX_EXAMPLE_CHARS);
+            }
         }
         $levels = [];
         foreach (self::LEVEL_SCORES as $score) {
