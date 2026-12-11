@@ -565,4 +565,17 @@ final class scoring_prompt_test extends \basic_testcase {
         $this->assertSame(1, substr_count($with['system'], 'Example: '));
         $this->assertStringContainsString('Some levels are followed by an Example line', $with['system']);
     }
+
+    /**
+     * With evidence turned off the prompt and schema are the ones sent before the quote-first rule (0.9.1).
+     *
+     * @return void
+     */
+    public function test_evidence_can_be_turned_off(): void {
+        $built = scoring_prompt::build($this->inputs(['evidence' => false]));
+        $this->assertStringNotContainsString('QUOTE BEFORE YOU SCORE', $built['system']);
+        $this->assertStringNotContainsString('"evidence"', $built['system']);
+        $items = $built['schema']['schema']['properties']['criteria']['items'];
+        $this->assertSame(['name', 'score', 'feedback', 'assessed'], $items['required']);
+    }
 }

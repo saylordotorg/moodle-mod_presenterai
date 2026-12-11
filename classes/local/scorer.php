@@ -251,6 +251,8 @@ final class scorer {
             'minsources' => sources::required($instance),
             'previous' => self::previous($rec, $instance),
             'guidance' => (string) ($instance->scoringguidance ?? ''),
+            // Experiment switch (0.9.1): set scoringevidence to 0 to turn the quote-first prompt off.
+            'evidence' => get_config('mod_presenterai', 'scoringevidence') !== '0',
         ]);
 
         $client = route_resolver::client_for(route_resolver::PURPOSE_SCORE);

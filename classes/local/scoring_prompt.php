@@ -105,6 +105,7 @@ final class scoring_prompt {
      *                 - previous array|null, the learner's own previous released score at this activity:
      *                   ['pct' => float, 'tips' => string[]], or null for none (0.8.0)
      *                 - guidance string, the instructor's scoring guidance for this activity, may be '' (0.9.0)
+     *                 - evidence bool, whether to ask for quoted evidence before each score, default true (0.9.1)
      * @return array ['system' => string, 'user' => string (the fenced slides and transcript, then the request),
      *     'schema' => ['name' => string, 'schema' => array]]
      */
@@ -122,6 +123,7 @@ final class scoring_prompt {
         $minsources = max(0, min((int) ($p['minsources'] ?? 0), count($sourcelist)));
         $previous = self::previous_block($p['previous'] ?? null);
         $guidance = self::guidance_block((string) ($p['guidance'] ?? ''));
+        $withevidence = !array_key_exists('evidence', $p) || !empty($p['evidence']);
 
         $context = rubric_manager::preset_hint((string) ($p['level'] ?? ''));
         if ($topic !== '') {
@@ -188,7 +190,7 @@ final class scoring_prompt {
             $rubriclines[] = "\n" . prompt_text::get('prompt:scoring_examples');
         }
 
-        $shape = '{"criteria":[{"name":"...","evidence":"...","score":3,"feedback":"...","assessed":true}], '
+        $shape = '{"criteria":[{"name":"...",' . ($withevidence ? '"evidence":"...",' : '') . '"score":3,"feedback":"...","assessed":true}], '
             . '"overall":"...", "tips":["...","...","..."]';
         if ($wantsummary) {
             $shape .= ', "visual_summary":"..."';
@@ -198,7 +200,7 @@ final class scoring_prompt {
         // Every rubric, whatever its criteria (0.8.0, D32). The actionable rule
         // took in the old self-paced (no instructor) rule, so there's one rule
         // about evidence and next steps, not two that overlap.
-        $quality = "\n\n" . prompt_text::get('prompt:scoring_evidence')
+        $quality = ($withevidence ? "\n\n" . prompt_text::get('prompt:scoring_evidence') : '')
             . "\n\n" . prompt_text::get('prompt:scoring_actionable')
             . "\n\n" . prompt_text::get('prompt:scoring_substance')
             . "\n\n" . prompt_text::get('prompt:scoring_fairness');
@@ -217,7 +219,7 @@ final class scoring_prompt {
         return [
             'system' => $system,
             'user' => $user,
-            'schema' => ['name' => self::SCHEMA_NAME, 'schema' => self::schema($wantsummary)],
+            'schema' => ['name' => self::SCHEMA_NAME, 'schema' => self::schema($wantsummary, $withevidence)],
         ];
     }
 
