@@ -522,6 +522,11 @@ final class rubric_manager {
             if (!empty($entry['audio']) && !$clean['visual']) {
                 $clean['audio'] = true;
             }
+            // A spoken criterion about the assigned sources may be scored in code
+            // (source_scoring), from the activity's source list. Stored only when set.
+            if (!empty($entry['sources']) && !$clean['visual'] && empty($clean['audio'])) {
+                $clean['sources'] = true;
+            }
             $levels = self::normalise_levels($entry['levels'] ?? null);
             if ($levels !== null) {
                 $clean['max_score'] = self::LEVELS_MAX_SCORE;

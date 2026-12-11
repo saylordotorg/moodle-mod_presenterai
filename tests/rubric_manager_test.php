@@ -630,4 +630,21 @@ final class rubric_manager_test extends \advanced_testcase {
         $this->assertStringContainsString('past tense', $byname['Language'][5]);
         $this->assertStringContainsString('no call to action', $byname['Conclusion'][1]);
     }
+    /**
+     * A criterion's sources flag survives cleaning, except on a visual or audio criterion.
+     *
+     * @return void
+     */
+    public function test_sources_flag(): void {
+        $clean = rubric_manager::normalise_criteria(json_encode([
+            ['name' => 'Support', 'description' => 'd', 'max_score' => 5, 'sources' => true],
+            ['name' => 'Plain', 'description' => 'd', 'max_score' => 5],
+            ['name' => 'Body', 'description' => 'd', 'max_score' => 5, 'visual' => true, 'sources' => true],
+            ['name' => 'Delivery', 'description' => 'd', 'max_score' => 5, 'audio' => true, 'sources' => true],
+        ]));
+        $this->assertTrue($clean[0]['sources']);
+        $this->assertArrayNotHasKey('sources', $clean[1]);
+        $this->assertArrayNotHasKey('sources', $clean[2]);
+        $this->assertArrayNotHasKey('sources', $clean[3]);
+    }
 }
