@@ -1385,7 +1385,9 @@ final class scorer_test extends \advanced_testcase {
     }
 
     /**
-     * When the retry fails too there is one last call at the model default; if that fails, its failure is handled as any scoring failure is (D40).
+     * When the retry fails too there is one last call at the model default (D40).
+     *
+     * If that fails, its failure is handled as any scoring failure is.
      *
      * @return void
      */
