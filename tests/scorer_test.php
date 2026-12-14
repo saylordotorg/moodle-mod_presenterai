@@ -1170,6 +1170,69 @@ final class scorer_test extends \advanced_testcase {
     }
 
     /**
+     * A criterion flagged for sources is scored in code from the assigned sources, and the model is not asked for it (0.9.1).
+     *
+     * @return void
+     */
+    public function test_sources_criterion_is_scored_in_code(): void {
+        global $DB;
+
+        $criteria = rubric_manager::preset_criteria('persuasive', false);
+        $supportname = '';
+        foreach ($criteria as $i => $criterion) {
+            if (stripos($criterion['name'], 'support') !== false) {
+                $criteria[$i]['sources'] = true;
+                $supportname = $criterion['name'];
+            }
+        }
+        $this->assertNotSame('', $supportname);
+        $rubric = $this->gen->create_rubric([
+            'contextid' => $this->ctx->id,
+            'type' => 'video',
+            'title' => 'Persuasive with sources',
+            'criteria' => json_encode($criteria),
+        ]);
+        $DB->set_field('presenterai', 'rubricid', $rubric->id, ['id' => $this->instance->id]);
+        $DB->set_field('presenterai', 'sources', implode("\n", [
+            'Centers for Disease Control and Prevention. (2024). Sleep data. https://www.cdc.gov/sleep/data.html',
+            'National Institutes of Health. (2022). Good sleep habits. https://www.nih.gov/sleep',
+            'MedlinePlus. (2024). Healthy sleep. https://medlineplus.gov/healthysleep.html',
+        ]), ['id' => $this->instance->id]);
+        $DB->set_field('presenterai', 'minsources', 2, ['id' => $this->instance->id]);
+
+        $scores = [];
+        foreach ($criteria as $criterion) {
+            if ($criterion['name'] !== $supportname) {
+                $scores[$criterion['name']] = [3, true];
+            }
+        }
+        // The model's answer, written as if it had been asked for Support too, must not be able to change that score.
+        $scores[$supportname] = [5, true];
+        $client = self::fake_client([self::answer($scores)]);
+        route_resolver::set_test_stt(self::fake_stt([]));
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
+        $transcript = self::TRANSCRIPT . ' In 2024, the Centers for Disease Control and Prevention reported that many adults sleep '
+            . 'too little. The National Institutes of Health agrees. Studies show that sleep matters.';
+        $rec = $this->recording_with_media(['transcript' => $transcript]);
+
+        $this->score((int) $rec->id);
+
+        $system = $client->calls[0][0];
+        $this->assertStringNotContainsString('- ' . $supportname . ':', $system, 'The model is not asked for it.');
+        $this->assertStringContainsString('- Introduction:', $system);
+        $stored = score_manager::decode_criteria(score_manager::current_score((int) $rec->id));
+        $names = array_column($stored, 'name');
+        $this->assertSame(array_map(fn($c) => $c['name'], $criteria), $names, 'In rubric order.');
+        $support = $stored[array_search($supportname, $names, true)];
+        // Two of the three sources named (the CDC with its year, the NIH without), two required: one short of a year.
+        $this->assertSame(4, $support['score']);
+        $this->assertTrue($support['assessed']);
+        $this->assertStringContainsString('Centers for Disease Control and Prevention', $support['feedback']);
+        $this->assertStringContainsString('National Institutes of Health', $support['feedback']);
+        $this->assertSame('Proficient', $support['level']);
+    }
+
+    /**
      * On the core route a video attempt with body language and slide design
      * on is scored from the transcript alone: no vision, slide vision or
      * judge call, nothing withheld, and no body language section at all,
