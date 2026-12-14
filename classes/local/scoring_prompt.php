@@ -267,6 +267,8 @@ final class scoring_prompt {
      *                 - level string, the speaking level, for the coaching register
      *                 - transcript string, may be ''
      *                 - guidance string, the instructor's scoring guidance, may be ''
+     *                 - metrics array|null, pace, pauses and fillers from speech_metrics (0.9.1, D41); none
+     *                   leaves the prompt exactly as it was before 0.9.1
      * @return array ['system' => string, 'user' => string, 'schema' => ['name' => string, 'schema' => array]]
      */
     public static function build_audio(array $p): array {
@@ -287,6 +289,7 @@ final class scoring_prompt {
             . "\n\n" . prompt_text::get('prompt:audio_fairness')
             . "\n\n" . prompt_text::get('prompt:scoring_rubricheading') . "\n" . implode("\n", $lines)
             . self::guidance_block((string) ($p['guidance'] ?? ''))
+            . self::measured_block($p['metrics'] ?? null)
             . "\n\n" . prompt_text::get('prompt:audio_datarule');
 
         $transcript = \core_text::substr(trim((string) ($p['transcript'] ?? '')), 0, self::MAX_TRANSCRIPT_CHARS);
@@ -301,6 +304,49 @@ final class scoring_prompt {
             'user' => $user,
             'schema' => ['name' => self::AUDIO_SCHEMA_NAME, 'schema' => $schema],
         ];
+    }
+
+    /**
+     * The MEASURED FACTS section of the audio prompt (0.9.1, D41), or '' for none.
+     *
+     * The numbers were counted by software (speech_metrics), not written by
+     * the learner, so they go in the system prompt. How they relate to the
+     * levels is prompt text in the language file, not logic, so a site can
+     * change the guide without a code change.
+     *
+     * @param mixed $metrics speech_metrics::compute()'s array, or null.
+     * @return string
+     */
+    public static function measured_block($metrics): string {
+        $m = speech_metrics::clean($metrics);
+        if ($m === null) {
+            return '';
+        }
+        $fmt = fn(float $n): string => rtrim(rtrim(number_format($n, 1, '.', ''), '0'), '.');
+        $detail = [];
+        foreach ($m['fillerwords'] as $word => $n) {
+            $detail[] = '"' . $word . '" ' . $n;
+        }
+        $lines = [
+            prompt_text::get('prompt:audio_measured_heading'),
+            prompt_text::get('prompt:audio_measured_time', $fmt($m['speakingseconds'])),
+            prompt_text::get('prompt:audio_measured_pace', (object) ['wpm' => $m['wpm'], 'words' => $m['words']]),
+            prompt_text::get('prompt:audio_measured_pauses', (object) [
+                'min' => $fmt($m['minpause']),
+                'pauses' => $m['pauses'],
+                'long' => $m['longpauses'],
+                'longmin' => $fmt($m['longpause']),
+                'total' => $fmt($m['pausetotal']),
+                'longest' => $fmt($m['pauselongest']),
+            ]),
+            prompt_text::get('prompt:audio_measured_fillers', (object) [
+                'fillers' => $m['fillers'],
+                'perminute' => $fmt($m['fillersperminute']),
+                'detail' => empty($detail) ? '' : ' (' . implode(', ', $detail) . ')',
+            ]),
+            prompt_text::get('prompt:audio_measured_guide'),
+        ];
+        return "\n\n" . implode("\n", $lines);
     }
 
     /**

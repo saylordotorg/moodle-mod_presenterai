@@ -518,4 +518,47 @@ final class scoring_prompt_test extends \basic_testcase {
         $this->assertSame(['criteria'], $built['schema']['schema']['required']);
         $this->assertFalse($built['schema']['schema']['additionalProperties']);
     }
+
+    /**
+     * Measured pace, pauses and fillers go in a fenced MEASURED FACTS section after the rubric (D41); none adds nothing.
+     *
+     * @return void
+     */
+    public function test_build_audio_measured_facts(): void {
+        $delivery = array_values(array_filter(
+            rubric_manager::preset_criteria('persuasive', false),
+            fn($c) => !empty($c['audio'])
+        ));
+        $input = ['criteria' => $delivery, 'level' => 'general', 'transcript' => 'Um, hi.', 'guidance' => 'Delivery 5: varied.'];
+        $plain = scoring_prompt::build_audio($input);
+        $this->assertStringNotContainsString('MEASURED FACTS', $plain['system']);
+        $this->assertSame($plain, scoring_prompt::build_audio($input + ['metrics' => null]));
+        $this->assertSame($plain, scoring_prompt::build_audio($input + ['metrics' => ['note' => 'not metrics']]));
+
+        $metrics = [
+            'words' => 420, 'speakingseconds' => 177.6, 'wpm' => 142, 'pauses' => 6, 'longpauses' => 2,
+            'pausetotal' => 8.4, 'pauselongest' => 3.1, 'fillers' => 9, 'fillersperminute' => 3.0,
+            'fillerwords' => ['um' => 5, 'uh' => 3, 'like' => 1], 'minpause' => 0.7, 'longpause' => 2.0, 'silencedb' => -35,
+        ];
+        $built = scoring_prompt::build_audio($input + ['metrics' => $metrics]);
+        $system = $built['system'];
+        $this->assertStringContainsString(
+            "MEASURED FACTS (counted by software from this recording; use these numbers, do not recount):\n"
+            . "- Speaking time: 177.6 seconds, from the first sound to the last; silence before and after is not counted.\n"
+            . "- Pace: 142 words per minute (420 words, not counting um, uh, er, ah or hmm).\n"
+            . "- Pauses of 0.7 seconds or longer inside the speech: 6 (2 of them 2 seconds or longer), "
+            . "8.4 seconds in total, the longest 3.1 seconds.\n"
+            . "- Fillers in the transcript: 9, 3 per minute (\"um\" 5, \"uh\" 3, \"like\" 1).",
+            $system
+        );
+        $this->assertStringContainsString('HOW TO USE THE MEASURED FACTS', $system);
+        // After the rubric and the guidance, before the data rule; the user message and schema don't change.
+        $this->assertGreaterThan(strpos($system, 'Delivery 5: varied.'), strpos($system, 'MEASURED FACTS'));
+        $this->assertLessThan(strpos($system, 'LEARNER MATERIAL'), strpos($system, 'MEASURED FACTS'));
+        $this->assertSame($plain['user'], $built['user']);
+        $this->assertSame($plain['schema'], $built['schema']);
+        // The prompt without the block is the old prompt, byte for byte.
+        $block = scoring_prompt::measured_block($metrics);
+        $this->assertSame($plain['system'], str_replace($block, '', $system));
+    }
 }

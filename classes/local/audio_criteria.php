@@ -43,6 +43,12 @@ use mod_presenterai\local\ai\usage;
  * audio extracted with ffmpeg. A video sent whole would be billed as video,
  * so without one of those the criterion stays on the transcript.
  *
+ * 0.9.1 (D41): when the site measures audio (audiometrics, on by default) and
+ * ffmpeg is set, the file sent is first measured by speech_metrics, the
+ * numbers go into the audio prompt as MEASURED FACTS, and every marked
+ * criterion stores them as 'metrics'. Without ffmpeg or a transcript the
+ * call is made exactly as before, and the cron log says so.
+ *
  * @package    mod_presenterai
  * @copyright  2026 Saylor Academy
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
@@ -64,6 +70,16 @@ final class audio_criteria {
      */
     public static function provisional(): bool {
         $value = get_config('mod_presenterai', 'audioprovisional');
+        return $value === false || (int) $value === 1;
+    }
+
+    /**
+     * Whether the site measures pace, pauses and fillers for the audio call. On unless an admin turned it off.
+     *
+     * @return bool
+     */
+    public static function measures(): bool {
+        $value = get_config('mod_presenterai', 'audiometrics');
         return $value === false || (int) $value === 1;
     }
 
@@ -96,14 +112,15 @@ final class audio_criteria {
             return $criteria;
         }
         $results = null;
+        $metrics = null;
         try {
-            $results = self::score_from_audio($marked, $rec, $instance, $transcript);
+            $results = self::score_from_audio($marked, $rec, $instance, $transcript, $metrics);
         } catch (\Throwable $e) {
             $reason = $e instanceof \mod_presenterai\local\ai\ai_exception ? $e->reason : 'error';
             mtrace('PresenterAI scoring: recording ' . (int) $rec->id . ' audio criteria fell back to the transcript ('
                 . clean_param($reason, PARAM_ALPHANUMEXT) . ').');
         }
-        return self::merge($criteria, $marked, $results, self::provisional());
+        return self::merge($criteria, $marked, $results, self::provisional(), $metrics);
     }
 
     /**
@@ -113,9 +130,17 @@ final class audio_criteria {
      * @param array $marked normalized name => resolved rubric criterion, the ones marked for audio.
      * @param array|null $results normalized name => ['score', 'feedback', 'assessed'], or null when the audio wasn't used.
      * @param bool $provisional Whether to mark them provisional.
+     * @param array|null $metrics speech_metrics' numbers for the recording (0.9.1), or null for none.
      * @return array
      */
-    public static function merge(array $criteria, array $marked, ?array $results, bool $provisional): array {
+    public static function merge(
+        array $criteria,
+        array $marked,
+        ?array $results,
+        bool $provisional,
+        ?array $metrics = null
+    ): array {
+        $metrics = speech_metrics::clean($metrics);
         foreach ($criteria as $i => $criterion) {
             $key = rubric_manager::normalise_name((string) $criterion['name']);
             if (!isset($marked[$key])) {
@@ -137,6 +162,9 @@ final class audio_criteria {
                 $criteria[$i]['basis'] = self::BASIS_TRANSCRIPT;
             }
             $criteria[$i]['provisional'] = $provisional;
+            if ($metrics !== null) {
+                $criteria[$i]['metrics'] = $metrics;
+            }
         }
         return $criteria;
     }
@@ -185,9 +213,16 @@ final class audio_criteria {
      * @param \stdClass $rec The recording row.
      * @param \stdClass $instance The presenterai row.
      * @param string $transcript The transcript.
+     * @param array|null $metrics Set to speech_metrics' numbers when they were measured (0.9.1), null otherwise.
      * @return array|null The parsed results, or null when there's no client or no audio to send.
      */
-    private static function score_from_audio(array $marked, \stdClass $rec, \stdClass $instance, string $transcript): ?array {
+    private static function score_from_audio(
+        array $marked,
+        \stdClass $rec,
+        \stdClass $instance,
+        string $transcript,
+        ?array &$metrics
+    ): ?array {
         $client = route_resolver::audio_client();
         if ($client === null || empty($rec->storagekey) && empty($rec->audiokey)) {
             return null;
@@ -199,11 +234,20 @@ final class audio_criteria {
                 return null;
             }
             $file = $prepared['files'][0];
+            if (self::measures()) {
+                $metrics = speech_metrics::measure($file['path'], $transcript, (int) ($rec->durationseconds ?? 0));
+                if ($metrics === null) {
+                    $why = transcription_source::ffmpeg_path() === '' ? 'no ffmpeg' : 'not measurable';
+                    mtrace('PresenterAI scoring: recording ' . (int) $rec->id . ' audio criteria scored without measured '
+                        . 'pace, pauses and fillers (' . $why . ').');
+                }
+            }
             $prompt = scoring_prompt::build_audio([
                 'criteria' => array_values($marked),
                 'level' => (string) ($instance->speakinglevel ?? ''),
                 'transcript' => $transcript,
                 'guidance' => (string) ($instance->scoringguidance ?? ''),
+                'metrics' => $metrics,
             ]);
             try {
                 $raw = $client->generate(

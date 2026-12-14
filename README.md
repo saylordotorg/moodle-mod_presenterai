@@ -2,9 +2,13 @@
 
 An activity module in which a learner records a video or audio presentation in the browser, optionally presents a PDF slide deck while speaking, and receives a transcript, a rubric score and written per criterion feedback.
 
-> **Status: v0.9.0 (beta).** It's ready to try on a test or staging site. It isn't in the Moodle plugins directory yet, and it's English only for now. 0.5.0 added the importer for SOLA's old speech tool (a command line tool, see [the runbook](docs/MIGRATION-RUNBOOK.md)). 0.5.1 stores the S3 secret encrypted. 0.5.2 answers the Moodle plugins directory review: a LICENSE file, explicit capability checks, stricter parameter types and database calls, and the model prompts and rubric defaults read through Moodle's string API. 0.5.3 keeps developer-only files out of the release ZIP and takes a developer's local paths out of the design docs. Releases, each with a ZIP and notes, are on the [releases page](https://github.com/saylordotorg/moodle-mod_presenterai/releases).
+> **Status: v0.9.1 (beta).** It's ready to try on a test or staging site. It isn't in the Moodle plugins directory yet, and it's English only for now. 0.5.0 added the importer for SOLA's old speech tool (a command line tool, see [the runbook](docs/MIGRATION-RUNBOOK.md)). 0.5.1 stores the S3 secret encrypted. 0.5.2 answers the Moodle plugins directory review: a LICENSE file, explicit capability checks, stricter parameter types and database calls, and the model prompts and rubric defaults read through Moodle's string API. 0.5.3 keeps developer-only files out of the release ZIP and takes a developer's local paths out of the design docs. Releases, each with a ZIP and notes, are on the [releases page](https://github.com/saylordotorg/moodle-mod_presenterai/releases).
 
-## What's new in 0.9.0
+## What's new in 0.9.1
+
+- **Delivery gets measured numbers.** When audio scoring is on and the path to ffmpeg is set, the server counts the recording's pace in words per minute, its pauses of 0.7 seconds or longer, and its filler words, and gives those numbers to the model that scores Delivery from the audio. The numbers are shown with the Delivery feedback ("Measured from the recording: 142 words per minute, 6 pauses of 0.7 seconds or longer, 3 fillers."). On test speeches read by AI voices with heavy fillers, long pauses or a rushed pace, Delivery had scored 4 or 5 from listening alone; with the numbers it scored 2 to 4, and four real speeches scored the same as before. A monotone voice still isn't caught. A new setting, "Measure pace, pauses and fillers" (on by default), turns it off. Without ffmpeg nothing changes. No database change. DECISIONS.md D41.
+
+## What was new in 0.9.0
 
 From a speaking SME's review of AI scores against her own. One new column (`presenterai.scoringguidance`) and six new site settings. Apart from the scoring temperature on Gemini (below), nothing changes on upgrade until a setting or field is used.
 

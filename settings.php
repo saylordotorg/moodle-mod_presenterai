@@ -445,8 +445,17 @@ if ($ADMIN->fulltree) {
         get_string('audioprovisional_desc', 'mod_presenterai'),
         1
     ));
+    // 0.9.1 (D41): pace, pauses and fillers counted by software and given to the audio call. On by default,
+    // but it only does anything where audioscoring is on and ffmpegpath is set.
+    $settings->add(new admin_setting_configcheckbox(
+        'mod_presenterai/audiometrics',
+        get_string('audiometrics', 'mod_presenterai'),
+        get_string('audiometrics_desc', 'mod_presenterai'),
+        1
+    ));
     $settings->hide_if('mod_presenterai/audioscoringmodel', 'mod_presenterai/audioscoring', 'notchecked');
     $settings->hide_if('mod_presenterai/audioprovisional', 'mod_presenterai/audioscoring', 'notchecked');
+    $settings->hide_if('mod_presenterai/audiometrics', 'mod_presenterai/audioscoring', 'notchecked');
 
     // Optional. With ffmpeg the server can take the audio out of a video that
     // has no separate audio track, and cut a recording that's still over the
