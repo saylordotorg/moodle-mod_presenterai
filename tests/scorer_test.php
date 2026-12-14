@@ -1309,13 +1309,13 @@ final class scorer_test extends \advanced_testcase {
     }
 
     /**
-     * A reply cut off at temperature 0 is tried exactly once more, without temperature (D39).
+     * A reply cut off at temperature 0 is tried once more at temperature 0 (D40).
      *
      * Both calls are usage rows; the pair is one hit on the rate limiter.
      *
      * @return void
      */
-    public function test_truncation_retries_once_at_model_default(): void {
+    public function test_truncation_retries_once_at_same_temperature(): void {
         global $DB;
 
         unset_config('scoringtemperature', 'mod_presenterai');
@@ -1333,16 +1333,15 @@ final class scorer_test extends \advanced_testcase {
         $this->assertSame('scored', $this->reload((int) $rec->id)->status);
         $this->assertCount(2, $client->calls);
         $this->assertSame(0.0, $client->calls[0][2]['temperature']);
-        $this->assertArrayNotHasKey('temperature', $client->calls[1][2]);
-        // Everything else about the request is the same.
-        $first = $client->calls[0][2];
-        unset($first['temperature']);
-        $this->assertSame($first, $client->calls[1][2]);
+        $this->assertSame(0.0, $client->calls[1][2]['temperature']);
+        // The request is the same call again.
+        $this->assertSame($client->calls[0][2], $client->calls[1][2]);
         $this->assertSame($client->calls[0][0], $client->calls[1][0]);
         $this->assertSame($client->calls[0][1], $client->calls[1][1]);
 
         $this->assertSame(2, $DB->count_records('presenterai_aiusage', ['recordingid' => $rec->id, 'action' => 'score']));
         $this->assertStringContainsString('truncated', $out);
+        $this->assertStringContainsString('same temperature', $out);
         $this->assertStringNotContainsString('wind turbines', $out, 'The transcript reached the task log.');
         $this->assertStringNotContainsString('test-key', $out, 'The key reached the task log.');
 
@@ -1354,7 +1353,7 @@ final class scorer_test extends \advanced_testcase {
     }
 
     /**
-     * An unreadable reply, and a 4xx that names temperature, also get the one retry (D39).
+     * An unreadable reply also gets the retry at the same temperature; a 4xx that names temperature drops it (D40).
      *
      * @return void
      */
@@ -1377,12 +1376,16 @@ final class scorer_test extends \advanced_testcase {
             $this->score((int) $rec->id);
             $this->assertSame('scored', $this->reload((int) $rec->id)->status, $label);
             $this->assertCount(2, $client->calls, $label);
-            $this->assertArrayNotHasKey('temperature', $client->calls[1][2], $label);
+            if ($label === '4xx on temperature') {
+                $this->assertArrayNotHasKey('temperature', $client->calls[1][2], $label);
+            } else {
+                $this->assertSame(0.0, $client->calls[1][2]['temperature'], $label);
+            }
         }
     }
 
     /**
-     * When the retry fails too, its failure is handled as any scoring failure is, and there's no third call (D39).
+     * When the retry fails too there is one last call at the model default; if that fails, its failure is handled as any scoring failure is (D40).
      *
      * @return void
      */
@@ -1392,8 +1395,24 @@ final class scorer_test extends \advanced_testcase {
         unset_config('scoringtemperature', 'mod_presenterai');
         route_resolver::set_test_stt(self::fake_stt([]));
 
-        // Cut off twice: the row fails with the truncated reason.
+        // Cut off at temperature 0 twice (a model that loops): the third call is at the model default and scores.
         $client = self::fake_gemini([
+            ai_exception::for_reason(ai_exception::TRUNCATED),
+            ai_exception::for_reason(ai_exception::TRUNCATED),
+            self::default_answer(),
+        ]);
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
+        $rec = $this->recording_with_media(['transcript' => self::TRANSCRIPT, 'attemptnumber' => 3]);
+        $out = $this->score((int) $rec->id);
+        $this->assertSame('scored', $this->reload((int) $rec->id)->status);
+        $this->assertCount(3, $client->calls);
+        $this->assertSame(0.0, $client->calls[1][2]['temperature']);
+        $this->assertArrayNotHasKey('temperature', $client->calls[2][2]);
+        $this->assertStringContainsString('model default', $out);
+
+        // Cut off three times: the row fails with the truncated reason, and there is no fourth call.
+        $client = self::fake_gemini([
+            ai_exception::for_reason(ai_exception::TRUNCATED),
             ai_exception::for_reason(ai_exception::TRUNCATED),
             ai_exception::for_reason(ai_exception::TRUNCATED),
             self::default_answer(),
@@ -1402,9 +1421,9 @@ final class scorer_test extends \advanced_testcase {
         $rec = $this->recording_with_media(['transcript' => self::TRANSCRIPT]);
         $out = $this->score((int) $rec->id);
         $this->assertSame('failed', $this->reload((int) $rec->id)->status);
-        $this->assertCount(2, $client->calls);
+        $this->assertCount(3, $client->calls);
         $this->assertStringContainsString('was not scored (truncated)', $out);
-        $this->assertSame(2, $DB->count_records('presenterai_aiusage', ['recordingid' => $rec->id, 'action' => 'score']));
+        $this->assertSame(3, $DB->count_records('presenterai_aiusage', ['recordingid' => $rec->id, 'action' => 'score']));
 
         // A transient failure on the retry is thrown for the task to retry, as it would be on a first call.
         $client = self::fake_gemini([

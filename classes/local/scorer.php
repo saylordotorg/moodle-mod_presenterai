@@ -45,8 +45,9 @@ use mod_presenterai\local\vision\visual_pipeline;
  * The scoring call asks a Gemini model that takes it for the site's scoring
  * temperature (default 0), so the same transcript gets the same scores. A
  * reply cut off or unreadable at that temperature is tried once more at the
- * model's default, because at temperature 0 the same call fails the same way
- * (D39).
+ * same temperature, and, if that fails too, once at the model's default,
+ * because a model that is looping at temperature 0 fails the same way each
+ * time (D39, D40).
  *
  * Failure has two shapes. A transient one (a 429, a 5xx, a timeout, the
  * plugin's own rate limiter, or the judge being unreachable) is thrown while
@@ -362,7 +363,7 @@ final class scorer {
     }
 
     /**
-     * Whether a scoring failure at a set temperature is worth one more call at the model's default (D39).
+     * Whether a scoring failure at a set temperature is worth another call (D39, D40).
      *
      * A reply cut off at the output limit, or one that came back empty or
      * unreadable, may be the model looping, which at temperature 0 happens
@@ -415,12 +416,36 @@ final class scorer {
             if (!array_key_exists('temperature', $opts) || !self::retry_at_default_temperature($e)) {
                 throw $e;
             }
-            mtrace('PresenterAI scoring: recording ' . $recordingid . ' got no usable reply at temperature '
-                . (float) $opts['temperature'] . ' (' . clean_param($e->reason, PARAM_ALPHANUMEXT)
-                . '); trying once at the model default.');
+            $first = $e;
         }
+        // A refusal of the temperature itself can only be answered by dropping it. Any other failure is tried
+        // once more at the same temperature first: a one-off failure then still gets a repeatable score (D40).
+        if (!self::temperature_refused($first)) {
+            mtrace('PresenterAI scoring: recording ' . $recordingid . ' got no usable reply at temperature '
+                . (float) $opts['temperature'] . ' (' . clean_param($first->reason, PARAM_ALPHANUMEXT)
+                . '); trying once more at the same temperature.');
+            try {
+                return self::generate_once($client, $prompt, $opts, $instanceid, $recordingid, $userid);
+            } catch (ai_exception $e) {
+                if (!self::retry_at_default_temperature($e)) {
+                    throw $e;
+                }
+            }
+        }
+        mtrace('PresenterAI scoring: recording ' . $recordingid . ' got no usable reply at temperature '
+            . (float) $opts['temperature'] . '; trying once at the model default.');
         unset($opts['temperature']);
         return self::generate_once($client, $prompt, $opts, $instanceid, $recordingid, $userid);
+    }
+
+    /**
+     * Whether a failure is the model refusing the temperature parameter itself.
+     *
+     * @param ai_exception $e The failure.
+     * @return bool
+     */
+    private static function temperature_refused(ai_exception $e): bool {
+        return $e->reason === ai_exception::HTTP_4XX && stripos((string) $e->debuginfo, 'temperature') !== false;
     }
 
     /**
