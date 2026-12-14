@@ -26,7 +26,8 @@ use mod_presenterai\local\rubric_manager;
  * Create or edit one rubric on rubric.php.
  *
  * A title, a type, whether it's active, and repeated rows of criteria: a name,
- * a description, a maximum from 1 to 10, whether the criterion is visual, and
+ * a description, a maximum from 1 to 10, whether the criterion is visual,
+ * whether it's judged from the audio (0.9.0), and
  * five written levels (0.6.0), each a label and a description, prefilled with
  * the default labels. "Start from a preset" is a no-submit button: rubric.php
  * sees it pressed and reloads the page with the preset's criteria filled in,
@@ -131,6 +132,7 @@ class rubric_form extends \moodleform {
             ),
             $mform->createElement('select', 'criterionmax', get_string('rubriccriterionmax', 'mod_presenterai'), $maxoptions),
             $mform->createElement('advcheckbox', 'criterionvisual', get_string('rubriccriterionvisual', 'mod_presenterai')),
+            $mform->createElement('advcheckbox', 'criterionaudio', get_string('rubriccriterionaudio', 'mod_presenterai')),
         ];
         $options = [
             'criterionheading' => ['expanded' => true],
@@ -141,6 +143,10 @@ class rubric_form extends \moodleform {
                 'type' => PARAM_INT,
                 'helpbutton' => ['rubriccriterionvisual', 'mod_presenterai'],
                 'hideif' => ['type', 'eq', rubric_manager::TYPE_SPEECH],
+            ],
+            'criterionaudio' => [
+                'type' => PARAM_INT,
+                'helpbutton' => ['rubriccriterionaudio', 'mod_presenterai'],
             ],
         ];
         // Five level rows per criterion, 5 first, each a label and a description.
@@ -196,6 +202,7 @@ class rubric_form extends \moodleform {
         $descs = (array) ($data['criteriondesc'] ?? []);
         $maxes = (array) ($data['criterionmax'] ?? []);
         $visuals = (array) ($data['criterionvisual'] ?? []);
+        $audios = (array) ($data['criterionaudio'] ?? []);
         $seen = [];
         foreach (array_keys($names + $descs) as $i) {
             $name = trim((string) ($names[$i] ?? ''));
@@ -217,6 +224,9 @@ class rubric_form extends \moodleform {
             }
             if (!empty($visuals[$i]) && $type === rubric_manager::TYPE_SPEECH) {
                 $errors["criterionvisual[$i]"] = get_string('rubricerror_visualspeech', 'mod_presenterai');
+            }
+            if (!empty($visuals[$i]) && !empty($audios[$i]) && $type === rubric_manager::TYPE_VIDEO) {
+                $errors["criterionaudio[$i]"] = get_string('rubricerror_audiovisual', 'mod_presenterai');
             }
             $levels = self::row_levels($data, $i);
             if ($levels === null) {
@@ -253,6 +263,7 @@ class rubric_form extends \moodleform {
         $descs = (array) ($data->criteriondesc ?? []);
         $maxes = (array) ($data->criterionmax ?? []);
         $visuals = (array) ($data->criterionvisual ?? []);
+        $audios = (array) ($data->criterionaudio ?? []);
         $type = $this->fixed_type() !== '' ? $this->fixed_type() : (string) ($data->type ?? '');
 
         $out = [];
@@ -267,6 +278,9 @@ class rubric_form extends \moodleform {
                 'max_score' => max(1, min(rubric_manager::MAX_CRITERION_SCORE, (int) ($maxes[$i] ?? 0))),
                 'visual' => $type === rubric_manager::TYPE_VIDEO && !empty($visuals[$i]),
             ];
+            if (!$criterion['visual'] && !empty($audios[$i])) {
+                $criterion['audio'] = true;
+            }
             $levels = self::row_levels((array) $data, $i);
             if ($levels !== null) {
                 $defaults = rubric_manager::default_level_labels();
@@ -339,6 +353,7 @@ class rubric_form extends \moodleform {
             $defaults["criteriondesc[$i]"] = $criterion['description'];
             $defaults["criterionmax[$i]"] = min(rubric_manager::MAX_CRITERION_SCORE, $criterion['max_score']);
             $defaults["criterionvisual[$i]"] = $criterion['visual'] ? 1 : 0;
+            $defaults["criterionaudio[$i]"] = !empty($criterion['audio']) ? 1 : 0;
             // A criterion without levels shows the default labels and empty
             // descriptions, which save back as no levels.
             $labels = rubric_manager::default_level_labels();

@@ -369,6 +369,7 @@ final class attempt_row_test extends \advanced_testcase {
                 'level' => '',
                 'feedback' => 'Clear <thesis>.',
                 'notcounted' => false,
+                'basis' => '',
             ],
             [
                 'name' => 'Delivery',
@@ -376,6 +377,7 @@ final class attempt_row_test extends \advanced_testcase {
                 'level' => '',
                 'feedback' => '',
                 'notcounted' => false,
+                'basis' => '',
             ],
         ], $export['feedback']['criteria']);
         $this->assertSame('Good.<br />' . "\n" . 'Slow down.', $export['feedback']['overall']);

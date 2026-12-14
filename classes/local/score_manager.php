@@ -229,7 +229,9 @@ final class score_manager {
      * @param \stdClass $score A presenterai_score row.
      * @return array[] A list of ['name' => string, 'score' => int, 'max_score' => int,
      *                 'feedback' => string, 'assessed' => bool, 'visual' => bool, 'counts' => bool],
-     *                 plus 'level' => string (0.6.0) on an entry that stored the label of the level it reached.
+     *                 plus 'level' => string (0.6.0) on an entry that stored the label of the level it reached,
+     *                 and 'basis' => 'audio'|'transcript' with 'provisional' => bool (0.9.0) on an AI entry
+     *                 judged, or meant to be judged, from the audio.
      *                 An absent visual flag reads false and an absent counts flag reads true.
      */
     public static function decode_criteria(\stdClass $score): array {
@@ -258,9 +260,24 @@ final class score_manager {
             if ($level !== '') {
                 $decoded['level'] = $level;
             }
+            $basis = self::clean_basis($entry['basis'] ?? null);
+            if ($basis !== '') {
+                $decoded['basis'] = $basis;
+                $decoded['provisional'] = !empty($entry['provisional']);
+            }
             $criteria[] = $decoded;
         }
         return $criteria;
+    }
+
+    /**
+     * Where an AI criterion's score came from (0.9.0, D36): 'audio', 'transcript', or '' for neither.
+     *
+     * @param mixed $raw The 'basis' value of a criterion.
+     * @return string
+     */
+    private static function clean_basis($raw): string {
+        return in_array($raw, [audio_criteria::BASIS_AUDIO, audio_criteria::BASIS_TRANSCRIPT], true) ? (string) $raw : '';
     }
 
     /**
@@ -639,6 +656,11 @@ final class score_manager {
             $level = self::clean_level_label($criterion['level'] ?? null);
             if ($level !== '' && $entry['assessed']) {
                 $entry['level'] = $level;
+            }
+            $basis = self::clean_basis($criterion['basis'] ?? null);
+            if ($basis !== '') {
+                $entry['basis'] = $basis;
+                $entry['provisional'] = !empty($criterion['provisional']);
             }
             $entries[] = $entry;
         }

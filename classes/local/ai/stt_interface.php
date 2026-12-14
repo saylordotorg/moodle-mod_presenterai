@@ -47,7 +47,7 @@ interface stt_interface {
     /**
      * The route name recorded in presenterai_aiusage.route.
      *
-     * @return string openai or compatible.
+     * @return string openai, compatible or gemini.
      */
     public function route(): string;
 }

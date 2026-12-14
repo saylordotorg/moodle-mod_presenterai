@@ -284,7 +284,7 @@ final class attempt_row {
      * hole.
      *
      * @param \stdClass $score A presenterai_score row.
-     * @return array ['criteria' => list of ['name', 'scoretext', 'level', 'feedback', 'notcounted'], 'overall' => HTML,
+     * @return array ['criteria' => list of ['name', 'scoretext', 'level', 'feedback', 'notcounted', 'basis'], 'overall' => HTML,
      *     'hastips', 'tips', 'hasvisual', 'visualstatus', 'visualheading', 'visualnote', 'visualtext']
      */
     private static function feedback(\stdClass $score): array {
@@ -309,6 +309,7 @@ final class attempt_row {
                 'level' => $level,
                 'feedback' => trim((string) ($criterion['feedback'] ?? '')),
                 'notcounted' => $counts === false,
+                'basis' => self::basis_text($criterion),
             ];
         }
 
@@ -321,6 +322,21 @@ final class attempt_row {
             'hastips' => !empty($tips),
             'tips' => $tips,
         ] + self::visual_section($score);
+    }
+
+    /**
+     * The line saying where an audio criterion's score came from (0.9.0, D36), or '' for any other criterion.
+     *
+     * @param array $criterion One decoded criterion.
+     * @return string
+     */
+    public static function basis_text(array $criterion): string {
+        $basis = (string) ($criterion['basis'] ?? '');
+        if ($basis !== 'audio' && $basis !== 'transcript') {
+            return '';
+        }
+        $key = 'feedback_basis_' . $basis . (!empty($criterion['provisional']) ? '_provisional' : '');
+        return get_string($key, 'mod_presenterai');
     }
 
     /**

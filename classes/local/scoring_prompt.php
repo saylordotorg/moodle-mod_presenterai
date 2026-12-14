@@ -79,6 +79,12 @@ final class scoring_prompt {
     /** @var string The schema's name, for the clients that send one. */
     public const SCHEMA_NAME = 'presentation_feedback';
 
+    /** @var int Most characters of the instructor's scoring guidance put in the prompt (0.9.0). */
+    public const MAX_GUIDANCE_CHARS = 8000;
+
+    /** @var string The audio scoring schema's name. */
+    public const AUDIO_SCHEMA_NAME = 'audio_feedback';
+
     /**
      * Build the prompt.
      *
@@ -98,6 +104,7 @@ final class scoring_prompt {
      *                 - minsources int, how many of them the learner must cite, 0 for no minimum
      *                 - previous array|null, the learner's own previous released score at this activity:
      *                   ['pct' => float, 'tips' => string[]], or null for none (0.8.0)
+     *                 - guidance string, the instructor's scoring guidance for this activity, may be '' (0.9.0)
      * @return array ['system' => string, 'user' => string (the fenced slides and transcript, then the request),
      *     'schema' => ['name' => string, 'schema' => array]]
      */
@@ -114,6 +121,7 @@ final class scoring_prompt {
         $sourcelist = array_values(array_filter(array_map('strval', (array) ($p['sources'] ?? [])), 'strlen'));
         $minsources = max(0, min((int) ($p['minsources'] ?? 0), count($sourcelist)));
         $previous = self::previous_block($p['previous'] ?? null);
+        $guidance = self::guidance_block((string) ($p['guidance'] ?? ''));
 
         $context = rubric_manager::preset_hint((string) ($p['level'] ?? ''));
         if ($topic !== '') {
@@ -191,6 +199,7 @@ final class scoring_prompt {
             . $quality
             . "\n\n" . prompt_text::get('prompt:scoring_rubricheading') . "\n" . implode("\n", $rubriclines)
             . self::sources_block($sourcelist, $minsources)
+            . $guidance
             . ($visualblock !== '' ? "\n\n" . $visualblock : '')
             . ($previous !== '' ? "\n\n" . prompt_text::get('prompt:scoring_previous') : '')
             . $datarule;
@@ -226,6 +235,72 @@ final class scoring_prompt {
             ? prompt_text::get('prompt:scoring_sources_min', (object) ['min' => $min, 'count' => count($sources)])
             : prompt_text::get('prompt:scoring_sources');
         return "\n\n" . prompt_text::get('prompt:scoring_sourcesheading') . "\n" . implode("\n", $lines) . "\n" . $rule;
+    }
+
+    /**
+     * The instructor's scoring guidance section of the system prompt (0.9.0, D38), or '' for none.
+     *
+     * The guidance is the teacher's, like the sources, so it goes in the system
+     * prompt. An activity without it is sent exactly the prompt it was before.
+     *
+     * @param string $guidance The activity's scoringguidance.
+     * @return string
+     */
+    public static function guidance_block(string $guidance): string {
+        $guidance = trim(str_replace("\r\n", "\n", $guidance));
+        if ($guidance === '') {
+            return '';
+        }
+        return "\n\n" . prompt_text::get('prompt:scoring_guidanceheading') . "\n"
+            . \core_text::substr($guidance, 0, self::MAX_GUIDANCE_CHARS);
+    }
+
+    /**
+     * The prompt that scores some criteria from the recording's audio (0.9.0, D36).
+     *
+     * The audio itself goes in the request beside the user message. The
+     * transcript is there only to help the model name moments, fenced as
+     * learner data like everywhere else.
+     *
+     * @param array $p Inputs:
+     *                 - criteria array[] of ['name', 'description', 'max_score'], plus 'levels' where written
+     *                 - level string, the speaking level, for the coaching register
+     *                 - transcript string, may be ''
+     *                 - guidance string, the instructor's scoring guidance, may be ''
+     * @return array ['system' => string, 'user' => string, 'schema' => ['name' => string, 'schema' => array]]
+     */
+    public static function build_audio(array $p): array {
+        $lines = [];
+        foreach ((array) ($p['criteria'] ?? []) as $criterion) {
+            $max = max(1, (int) ($criterion['max_score'] ?? rubric_manager::DEFAULT_MAX_SCORE));
+            $name = (string) ($criterion['name'] ?? '');
+            $lines[] = '- ' . $name . ': ' . (string) ($criterion['description'] ?? '') . " (0-{$max})";
+            $levels = rubric_manager::normalise_levels($criterion['levels'] ?? null);
+            foreach ($levels ?? [] as $level) {
+                $text = $level['description'] !== '' ? ': ' . $level['description'] : '';
+                $lines[] = "  {$level['score']} {$level['label']}{$text}";
+            }
+        }
+        $shape = '{"criteria":[{"name":"...","score":3,"feedback":"...","assessed":true}]}';
+        $system = prompt_text::get('prompt:audio_system', rubric_manager::preset_hint((string) ($p['level'] ?? '')))
+            . "\n" . $shape
+            . "\n\n" . prompt_text::get('prompt:audio_fairness')
+            . "\n\n" . prompt_text::get('prompt:scoring_rubricheading') . "\n" . implode("\n", $lines)
+            . self::guidance_block((string) ($p['guidance'] ?? ''))
+            . "\n\n" . prompt_text::get('prompt:audio_datarule');
+
+        $transcript = \core_text::substr(trim((string) ($p['transcript'] ?? '')), 0, self::MAX_TRANSCRIPT_CHARS);
+        $user = "<transcript>\n" . self::fence($transcript) . "\n</transcript>\n\n" . prompt_text::get('prompt:audio_usermessage');
+
+        $schema = self::schema(false);
+        $schema['properties'] = ['criteria' => $schema['properties']['criteria']];
+        $schema['required'] = ['criteria'];
+
+        return [
+            'system' => $system,
+            'user' => $user,
+            'schema' => ['name' => self::AUDIO_SCHEMA_NAME, 'schema' => $schema],
+        ];
     }
 
     /**

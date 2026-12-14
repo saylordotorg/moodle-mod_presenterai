@@ -116,6 +116,12 @@ final class rubric_manager {
     public const LEVELS_MAX_SCORE = 5;
 
     /**
+     * @var string[] The preset criteria judged from the recording's audio when
+     * the site scores audio (0.9.0, D36): the shared Delivery criterion.
+     */
+    public const AUDIO_PRESET_KEYS = ['speech_delivery'];
+
+    /**
      * The rubric used when nothing is stored, ported from SOLA's
      * DEFAULT_SPEECH_CRITERIA (classes/rubric_manager.php:57-63).
      *
@@ -198,11 +204,15 @@ final class rubric_manager {
         $criteria = static function (array $keys): array {
             $list = [];
             foreach ($keys as $key) {
-                $list[] = self::speech(
+                $criterion = self::speech(
                     prompt_text::get("rubric:{$key}_name"),
                     prompt_text::get("rubric:{$key}_desc"),
                     self::preset_levels($key)
                 );
+                if (in_array($key, self::AUDIO_PRESET_KEYS, true)) {
+                    $criterion['audio'] = true;
+                }
+                $list[] = $criterion;
             }
             return $list;
         };
@@ -465,7 +475,8 @@ final class rubric_manager {
      * Entries that aren't arrays, or whose name is empty, are dropped. Every
      * kept entry has a trimmed name, a description string, an integer
      * max_score of at least 1 (5 when missing or unusable) and a boolean
-     * visual flag. Unknown keys are dropped too.
+     * visual flag, plus 'audio' => true on a spoken criterion judged from the
+     * recording's audio (0.9.0). Unknown keys are dropped too.
      *
      * 'levels' is kept only when it's usable (normalise_levels()), and then
      * the maximum is 5 whatever was stored. An entry without usable levels
@@ -505,6 +516,12 @@ final class rubric_manager {
                 'max_score' => $max >= 1 ? $max : self::DEFAULT_MAX_SCORE,
                 'visual' => !empty($entry['visual']),
             ];
+            // 0.9.0 (D36): a spoken criterion may be judged from the audio. The
+            // flag is stored only when it's set, so a rubric without it reads
+            // and saves exactly as before, and a visual criterion never has it.
+            if (!empty($entry['audio']) && !$clean['visual']) {
+                $clean['audio'] = true;
+            }
             $levels = self::normalise_levels($entry['levels'] ?? null);
             if ($levels !== null) {
                 $clean['max_score'] = self::LEVELS_MAX_SCORE;

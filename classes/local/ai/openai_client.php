@@ -122,6 +122,18 @@ class openai_client implements client_interface {
     }
 
     /**
+     * Whether this client's model takes the temperature option.
+     *
+     * Every model here does except the GPT-5 and o1, o3 and o4 families,
+     * which reject it (uses_max_completion_tokens()).
+     *
+     * @return bool
+     */
+    public function accepts_temperature(): bool {
+        return !self::uses_max_completion_tokens($this->model);
+    }
+
+    /**
      * The chat completions URL.
      *
      * @return string
@@ -235,7 +247,7 @@ class openai_client implements client_interface {
         if ($effort !== '') {
             $body['reasoning_effort'] = $effort;
         }
-        if (!$reasoning && isset($opts['temperature'])) {
+        if (isset($opts['temperature']) && $this->accepts_temperature()) {
             $body['temperature'] = (float) $opts['temperature'];
         }
 
