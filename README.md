@@ -2,7 +2,13 @@
 
 An activity module in which a learner records a video or audio presentation in the browser, optionally presents a PDF slide deck while speaking, and receives a transcript, a rubric score and written per criterion feedback.
 
-> **Status: v0.9.0 (beta).** It's ready to try on a test or staging site. It isn't in the Moodle plugins directory yet, and it's English only for now. 0.5.0 added the importer for SOLA's old speech tool (a command line tool, see [the runbook](docs/MIGRATION-RUNBOOK.md)). 0.5.1 stores the S3 secret encrypted. 0.5.2 answers the Moodle plugins directory review: a LICENSE file, explicit capability checks, stricter parameter types and database calls, and the model prompts and rubric defaults read through Moodle's string API. 0.5.3 keeps developer-only files out of the release ZIP and takes a developer's local paths out of the design docs. Releases, each with a ZIP and notes, are on the [releases page](https://github.com/saylordotorg/moodle-mod_presenterai/releases).
+> **Status: v0.9.1 (beta).** It's ready to try on a test or staging site. It isn't in the Moodle plugins directory yet, and it's English only for now. 0.5.0 added the importer for SOLA's old speech tool (a command line tool, see [the runbook](docs/MIGRATION-RUNBOOK.md)). 0.5.1 stores the S3 secret encrypted. 0.5.2 answers the Moodle plugins directory review: a LICENSE file, explicit capability checks, stricter parameter types and database calls, and the model prompts and rubric defaults read through Moodle's string API. 0.5.3 keeps developer-only files out of the release ZIP and takes a developer's local paths out of the design docs. Releases, each with a ZIP and notes, are on the [releases page](https://github.com/saylordotorg/moodle-mod_presenterai/releases).
+
+## What's new in 0.9.1
+
+Steadier scoring of the sources criterion. No new table, column or setting.
+
+- **The sources criterion is scored in code, not by the model.** When an activity lists the sources learners must cite, a criterion marked as a sources criterion (the "Support and sources" criterion of the built-in speech rubrics) is no longer sent to the AI. The plugin reads the transcript against the activity's source list, checks which sources the speech names (by author or organization, acronym, or web address name) and whether the sentence that names each one also gives a year, and maps the count to the five levels. The same transcript always gets the same mark on this criterion. The other criteria are scored as before, including the steadier temperature 0 scoring from 0.9.0. A criterion that is not marked as a sources criterion, or an activity with no source list, is scored by the model as before. It does not judge whether the sources support every main point, and a source named without its year counts as mentioned, not as cited with a year. DECISIONS.md D41.
 
 ## What's new in 0.9.0
 
