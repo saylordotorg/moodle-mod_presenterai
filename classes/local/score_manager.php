@@ -231,7 +231,8 @@ final class score_manager {
      *                 'feedback' => string, 'assessed' => bool, 'visual' => bool, 'counts' => bool],
      *                 plus 'level' => string (0.6.0) on an entry that stored the label of the level it reached,
      *                 and 'basis' => 'audio'|'transcript' with 'provisional' => bool (0.9.0) on an AI entry
-     *                 judged, or meant to be judged, from the audio.
+     *                 judged, or meant to be judged, from the audio, with 'metrics' (0.9.1, D41) when pace,
+     *                 pauses and fillers were measured, as speech_metrics::clean() returns them.
      *                 An absent visual flag reads false and an absent counts flag reads true.
      */
     public static function decode_criteria(\stdClass $score): array {
@@ -264,6 +265,10 @@ final class score_manager {
             if ($basis !== '') {
                 $decoded['basis'] = $basis;
                 $decoded['provisional'] = !empty($entry['provisional']);
+                $metrics = speech_metrics::clean($entry['metrics'] ?? null);
+                if ($metrics !== null) {
+                    $decoded['metrics'] = $metrics;
+                }
             }
             $criteria[] = $decoded;
         }
@@ -661,6 +666,10 @@ final class score_manager {
             if ($basis !== '') {
                 $entry['basis'] = $basis;
                 $entry['provisional'] = !empty($criterion['provisional']);
+                $metrics = speech_metrics::clean($criterion['metrics'] ?? null);
+                if ($metrics !== null) {
+                    $entry['metrics'] = $metrics;
+                }
             }
             $entries[] = $entry;
         }

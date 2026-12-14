@@ -336,7 +336,32 @@ final class attempt_row {
             return '';
         }
         $key = 'feedback_basis_' . $basis . (!empty($criterion['provisional']) ? '_provisional' : '');
-        return get_string($key, 'mod_presenterai');
+        $text = get_string($key, 'mod_presenterai');
+        $measured = self::measured_text($criterion['metrics'] ?? null);
+        return $measured === '' ? $text : $text . '. ' . $measured;
+    }
+
+    /**
+     * "Measured from the recording: 142 words per minute, 6 pauses of 0.7 seconds or longer, 3 fillers." (0.9.1, D41)
+     *
+     * @param mixed $metrics A criterion's stored metrics, or null.
+     * @return string The sentence, or '' when there are none.
+     */
+    public static function measured_text($metrics): string {
+        $m = \mod_presenterai\local\speech_metrics::clean($metrics);
+        if ($m === null) {
+            return '';
+        }
+        $min = format_float($m['minpause'], 1, true, true);
+        return get_string('feedback_measured', 'mod_presenterai', (object) [
+            'pace' => get_string('feedback_measured_pace', 'mod_presenterai', $m['wpm']),
+            'pauses' => $m['pauses'] === 1
+                ? get_string('feedback_measured_pause', 'mod_presenterai', $min)
+                : get_string('feedback_measured_pauses', 'mod_presenterai', (object) ['n' => $m['pauses'], 'min' => $min]),
+            'fillers' => $m['fillers'] === 1
+                ? get_string('feedback_measured_filler', 'mod_presenterai')
+                : get_string('feedback_measured_fillers', 'mod_presenterai', $m['fillers']),
+        ]);
     }
 
     /**

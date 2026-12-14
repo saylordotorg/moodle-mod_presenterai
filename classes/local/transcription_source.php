@@ -74,6 +74,9 @@ final class transcription_source {
     /** @var int Seconds ffmpeg may take over one recording. */
     public const FFMPEG_TIMEOUT = 600;
 
+    /** @var int The most of ffmpeg's stderr kept, in bytes: the tail, where silencedetect's last lines are. */
+    public const MAX_STDERR_BYTES = 1048576;
+
     /** @var string[] MIME types by extension, for the transcription upload. */
     public const MIMETYPES = [
         'webm' => 'video/webm',
@@ -293,10 +296,14 @@ final class transcription_source {
     /**
      * Run ffmpeg with arguments, never through a shell.
      *
+     * Public for speech_metrics (0.9.1), which reads what silencedetect writes to stderr.
+     *
      * @param string[] $args The arguments, without the binary.
+     * @param string|null $stderr Set to what ffmpeg wrote to stderr, up to MAX_STDERR_BYTES.
      * @return int The exit code.
      */
-    private static function run_ffmpeg(array $args): int {
+    public static function run_ffmpeg(array $args, ?string &$stderr = null): int {
+        $stderr = '';
         if (self::$testrunner !== null) {
             return (int) (self::$testrunner)($args);
         }
@@ -312,7 +319,7 @@ final class transcription_source {
         while (true) {
             // Drain both pipes so a chatty ffmpeg can't block on a full buffer.
             stream_get_contents($pipes[1]);
-            stream_get_contents($pipes[2]);
+            $stderr = self::keep_tail($stderr . stream_get_contents($pipes[2]));
             $status = proc_get_status($process);
             if (!$status['running']) {
                 break;
@@ -326,11 +333,22 @@ final class transcription_source {
             }
             usleep(100000);
         }
+        $stderr = self::keep_tail($stderr . stream_get_contents($pipes[2]));
         fclose($pipes[1]);
         fclose($pipes[2]);
         proc_close($process);
 
         return (int) $status['exitcode'];
+    }
+
+    /**
+     * The last MAX_STDERR_BYTES of ffmpeg's stderr, so a long run can't fill memory. Pure.
+     *
+     * @param string $text What has been read so far.
+     * @return string
+     */
+    private static function keep_tail(string $text): string {
+        return strlen($text) > self::MAX_STDERR_BYTES ? substr($text, -self::MAX_STDERR_BYTES) : $text;
     }
 
     /**

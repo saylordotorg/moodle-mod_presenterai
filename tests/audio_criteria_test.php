@@ -29,6 +29,7 @@ defined('MOODLE_INTERNAL') || die();
 
 global $CFG;
 require_once(__DIR__ . '/scorer_test.php');
+require_once(__DIR__ . '/speech_metrics_test.php');
 
 /**
  * Criteria judged from the recording's audio (0.9.0, D36), end to end through the scorer.
@@ -39,6 +40,7 @@ require_once(__DIR__ . '/scorer_test.php');
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * @covers     \mod_presenterai\local\audio_criteria
  * @covers     \mod_presenterai\local\scorer
+ * @covers     \mod_presenterai\local\speech_metrics
  */
 final class audio_criteria_test extends \advanced_testcase {
     /** @var string A transcript long enough to score. */
@@ -112,10 +114,12 @@ final class audio_criteria_test extends \advanced_testcase {
      * An audio only attempt with a transcript, its media on the File API.
      *
      * @param string $mode The recording's mode.
+     * @param string $content The media file's content.
+     * @param string $ext The media file's extension.
      * @return \stdClass
      */
-    private function recording(string $mode = 'audio'): \stdClass {
-        $key = random_string(16) . '.webm';
+    private function recording(string $mode = 'audio', string $content = 'not really webm', string $ext = 'webm'): \stdClass {
+        $key = random_string(16) . '.' . $ext;
         $rec = $this->gen->create_recording([
             'presenteraiid' => $this->instance->id,
             'userid' => $this->learner->id,
@@ -131,7 +135,7 @@ final class audio_criteria_test extends \advanced_testcase {
             'itemid' => $rec->id,
             'filepath' => '/',
             'filename' => $key,
-        ], 'not really webm');
+        ], $content);
         return $rec;
     }
 
@@ -191,8 +195,10 @@ final class audio_criteria_test extends \advanced_testcase {
         ])]);
         $rec = $this->recording();
 
-        $this->score((int) $rec->id);
+        $out = $this->score((int) $rec->id);
 
+        // No ffmpeg on this site: the call is made as before 0.9.1, with no measured facts, and the log says so (D41).
+        $this->assertStringContainsString('without measured pace, pauses and fillers (no ffmpeg)', $out);
         // The main prompt carries the guidance; the audio prompt the Delivery levels, the fairness rule and the transcript.
         $this->assertStringContainsString('INSTRUCTOR SCORING GUIDANCE', $client->calls[0][0]);
         $this->assertStringContainsString('opens with a question', $client->calls[0][0]);
@@ -204,8 +210,10 @@ final class audio_criteria_test extends \advanced_testcase {
         $this->assertStringContainsString('An accent is not a clarity problem', $system);
         $this->assertStringContainsString(self::TRANSCRIPT, $body['contents'][0]['parts'][1]['text']);
         $this->assertSame('audio/webm', $body['contents'][0]['parts'][0]['inline_data']['mime_type']);
+        $this->assertStringNotContainsString('MEASURED FACTS', $system);
 
         $delivery = $this->delivery((int) $rec->id);
+        $this->assertArrayNotHasKey('metrics', $delivery);
         $this->assertSame(5, $delivery['score']);
         $this->assertSame('Your pace varied well in your opening.', $delivery['feedback']);
         $this->assertSame('audio', $delivery['basis']);
@@ -223,6 +231,98 @@ final class audio_criteria_test extends \advanced_testcase {
         $usage = $DB->get_record('presenterai_aiusage', ['recordingid' => $rec->id, 'action' => 'audio_score'], '*', MUST_EXIST);
         $this->assertSame(200, (int) $usage->audioseconds);
         $this->assertSame(1000 * 25 + 5000 * 50 + 120 * 150, (int) $usage->estmicrocents);
+    }
+
+    /**
+     * The audio call that answers $score for Delivery.
+     *
+     * @param int $score The score.
+     * @return void
+     */
+    private function audio_answers(int $score): void {
+        http_client::set_test_handler(fn() => ['status' => 200, 'body' => json_encode([
+            'candidates' => [['content' => ['parts' => [['text' => json_encode(['criteria' => [
+                ['name' => 'Delivery', 'score' => $score, 'feedback' => 'You paused often in your opening.', 'assessed' => true],
+            ]])]]], 'finishReason' => 'STOP']],
+            'usageMetadata' => ['promptTokenCount' => 600, 'candidatesTokenCount' => 50],
+        ])]);
+    }
+
+    /**
+     * With ffmpeg, the recording is measured: the numbers go to the model and are stored and shown with Delivery (D41).
+     *
+     * @return void
+     */
+    public function test_measured_facts_reach_the_prompt_and_the_score_row(): void {
+        $ffmpeg = speech_metrics_test::ffmpeg();
+        if ($ffmpeg === '') {
+            $this->markTestSkipped('No ffmpeg to test with; set PRESENTERAI_TEST_FFMPEG.');
+        }
+        set_config('ffmpegpath', $ffmpeg, 'mod_presenterai');
+        route_resolver::set_test_stt(scorer_test::fake_stt([]));
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, scorer_test::fake_client([$this->transcript_answer()]));
+        route_resolver::set_test_audio(new gemini_audio_client('k'));
+        $this->audio_answers(2);
+        // 1 s of silence, sound 1-6.5, a 3 s pause, sound 9.5-15, a 1 s pause, sound 16-20.5, 1 s of silence:
+        // 19.5 s of speaking. The transcript has 28 words and no filler.
+        $wav = speech_metrics_test::synthetic_wav($ffmpeg, [[1, 6.5], [9.5, 15], [16, 20.5]], 21.5);
+        $rec = $this->recording('audio', file_get_contents($wav), 'wav');
+
+        $out = $this->score((int) $rec->id);
+
+        $this->assertStringNotContainsString('without measured', $out);
+        $body = json_decode(http_client::last_requests()[0]['body'], true);
+        $system = $body['systemInstruction']['parts'][0]['text'];
+        $this->assertStringContainsString('MEASURED FACTS (counted by software from this recording', $system);
+        $this->assertStringContainsString(
+            '- Pauses of 0.7 seconds or longer inside the speech: 2 (1 of them 2 seconds or longer)',
+            $system
+        );
+        $this->assertStringContainsString('- Fillers in the transcript: 0, 0 per minute.', $system);
+
+        $delivery = $this->delivery((int) $rec->id);
+        $this->assertSame(2, $delivery['score']);
+        $this->assertSame('audio', $delivery['basis']);
+        $this->assertSame(2, $delivery['metrics']['pauses']);
+        $this->assertSame(28, $delivery['metrics']['words']);
+        $this->assertEqualsWithDelta(19.5, $delivery['metrics']['speakingseconds'], 0.15);
+        $this->assertStringContainsString(
+            'Measured from the recording: 86 words per minute, 2 pauses of 0.7 seconds or longer, 0 fillers.',
+            attempt_row::basis_text($delivery)
+        );
+        // Only the audio criterion carries them.
+        $stored = score_manager::decode_criteria(score_manager::current_score((int) $rec->id));
+        $this->assertArrayNotHasKey('metrics', $stored[0]);
+    }
+
+    /**
+     * With the measurement turned off, ffmpeg or not, the audio call is exactly as in 0.9.0.
+     *
+     * @return void
+     */
+    public function test_measuring_off_changes_nothing(): void {
+        $ffmpeg = speech_metrics_test::ffmpeg();
+        if ($ffmpeg === '') {
+            $this->markTestSkipped('No ffmpeg to test with; set PRESENTERAI_TEST_FFMPEG.');
+        }
+        set_config('ffmpegpath', $ffmpeg, 'mod_presenterai');
+        set_config('audiometrics', 0, 'mod_presenterai');
+        route_resolver::set_test_stt(scorer_test::fake_stt([]));
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, scorer_test::fake_client([$this->transcript_answer()]));
+        route_resolver::set_test_audio(new gemini_audio_client('k'));
+        $this->audio_answers(4);
+        $wav = speech_metrics_test::synthetic_wav($ffmpeg, [[0.5, 6], [9, 20]], 20.5);
+        $rec = $this->recording('audio', file_get_contents($wav), 'wav');
+
+        $out = $this->score((int) $rec->id);
+
+        $this->assertStringNotContainsString('without measured', $out);
+        $body = json_decode(http_client::last_requests()[0]['body'], true);
+        $this->assertStringNotContainsString('MEASURED FACTS', $body['systemInstruction']['parts'][0]['text']);
+        $delivery = $this->delivery((int) $rec->id);
+        $this->assertSame(4, $delivery['score']);
+        $this->assertArrayNotHasKey('metrics', $delivery);
+        $this->assertSame(get_string('feedback_basis_audio_provisional', 'mod_presenterai'), attempt_row::basis_text($delivery));
     }
 
     /**

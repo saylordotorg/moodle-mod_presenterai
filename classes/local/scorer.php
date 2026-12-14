@@ -743,6 +743,11 @@ final class scorer {
             if (!empty($def['audio']) && in_array($entry['basis'] ?? null, $bases, true)) {
                 $out[$key]['basis'] = $entry['basis'];
                 $out[$key]['provisional'] = !empty($entry['provisional']);
+                // Pace, pauses and fillers measured from the recording (D41), set by audio_criteria only.
+                $metrics = speech_metrics::clean($entry['metrics'] ?? null);
+                if ($metrics !== null) {
+                    $out[$key]['metrics'] = $metrics;
+                }
             }
         }
         return array_values($out);
