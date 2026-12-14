@@ -254,7 +254,7 @@ final class source_scoring {
             $phrase = self::normalise($author);
             $phrase = trim((string) preg_replace('/^the\s+/', '', $phrase));
             $keys[] = $phrase;
-            // "Centers for Disease Control and Prevention" is often said as "Centers for Disease Control".
+            // For example, "Centers for Disease Control and Prevention" is often said as "Centers for Disease Control".
             $pos = strrpos($phrase, ' and ');
             $short = ($pos !== false && substr_count($phrase, ' ') >= 4) ? substr($phrase, 0, $pos) : $phrase;
             if ($short !== $phrase) {
@@ -277,8 +277,10 @@ final class source_scoring {
                 $labels = explode('.', strtolower($host));
                 array_pop($labels);
                 foreach ($labels as $label) {
-                    if (!in_array($label, ['www', 'gov', 'org', 'com', 'edu', 'net', 'co', 'uk', 'health'], true)
-                            && strlen($label) >= 3) {
+                    if (
+                        !in_array($label, ['www', 'gov', 'org', 'com', 'edu', 'net', 'co', 'uk', 'health'], true)
+                            && strlen($label) >= 3
+                    ) {
                         $keys[] = $label;
                     }
                 }
@@ -321,7 +323,7 @@ final class source_scoring {
             if (strpos($padded, ' ' . $key . ' ') !== false) {
                 return true;
             }
-            // "Medline Plus" for MedlinePlus: a long key may be heard as two words.
+            // For example, "Medline Plus" for MedlinePlus: a long key may be heard as two words.
             if (strpos($key, ' ') === false && strlen($key) >= 8 && strpos($condensed, $key) !== false) {
                 return true;
             }
@@ -373,7 +375,8 @@ final class source_scoring {
         $text = mb_strtolower($text);
         $text = (string) preg_replace('/[^\p{L}\p{N}]+/u', ' ', $text);
         $text = trim((string) preg_replace('/\s+/', ' ', $text));
-        return (string) preg_replace_callback('/(?<![\p{L}\p{N}])(?:\p{L} ){2,}\p{L}(?![\p{L}\p{N}])/u', static function (array $m): string {
+        $pattern = '/(?<![\p{L}\p{N}])(?:\p{L} ){2,}\p{L}(?![\p{L}\p{N}])/u';
+        return (string) preg_replace_callback($pattern, static function (array $m): string {
             return str_replace(' ', '', $m[0]);
         }, $text);
     }
