@@ -99,6 +99,16 @@ Three new tables (names final, fields indicative):
 - Backup and restore: the active calibration and generated samples always travel with the activity. Marks and real-attempt samples travel only when user data is included.
 - Deleting the activity deletes all three tables' rows for it. Course reset with "delete attempts" removes real-attempt samples.
 
+## Calls made after the builder check (designer's, not the requester's)
+
+- **Audio criteria.** A table for a criterion flagged as judged from audio is fitted only on real-attempt samples whose AI score came from the audio, and is applied only when the score being adjusted also came from the audio. A transcript-based fallback score for that criterion is left as the AI gave it.
+- **Model.** A calibration records the scoring route and model it was fitted on. If the site's scoring model changes, the calibration stops applying, exactly as for a rubric change, and the page says why and offers to rescore the samples and refit.
+- **Apply.** The instructor ticks which of the offered criteria to apply (all ticked by default). Apply writes a new active row and retires the previous one; the fit and the leave-one-out check are recomputed at that moment from the current samples and marks.
+- **Which calibration touched a score.** The adjusted criterion entry stores `calibrationid` alongside `ai_score`. The teacher view reads the date from that row, which is kept as history even after removal.
+- **Level label.** The learner sees the label of the adjusted level. The teacher view shows the AI level by number.
+- **Not assessed and half levels.** A rater may leave a criterion unscored on a sample; that sample is then not counted for that criterion. A sample where the AI marked the criterion not assessed is not counted either. A median that falls half way between two levels rounds toward the AI's level.
+- **Blind marking of real attempts.** Hiding the AI's score on the calibration page is enough. The page tells the rater to score before looking the attempt up elsewhere; it does not police it.
+
 ## What is left to the builder
 
 - Page layout, templates and strings (English only).
