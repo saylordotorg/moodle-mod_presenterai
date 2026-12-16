@@ -17,6 +17,7 @@
 namespace mod_presenterai;
 
 use mod_presenterai\local\ai\client_interface;
+use mod_presenterai\local\ai\gemini_audio_client;
 use mod_presenterai\local\ai\route_resolver;
 use mod_presenterai\local\audio_criteria;
 use mod_presenterai\local\calibration;
@@ -212,19 +213,215 @@ final class calibration_test extends \advanced_testcase {
     }
 
     /**
-     * The hash ignores order and changes with a name or a maximum.
+     * The hash ignores order and whitespace, and changes with a name or a maximum.
      *
      * @return void
      */
     public function test_hash_ignores_order_and_changes_with_a_name_or_maximum(): void {
+        $instance = (object) ['id' => 1];
         $a = ['one' => ['max_score' => 5], 'two' => ['max_score' => 4]];
         $b = ['two' => ['max_score' => 4], 'one' => ['max_score' => 5]];
-        $this->assertSame(calibration::rubric_hash($a), calibration::rubric_hash($b));
-        $this->assertSame(40, strlen(calibration::rubric_hash($a)));
+        $this->assertSame(calibration::rubric_hash($a, $instance), calibration::rubric_hash($b, $instance));
+        $this->assertSame(40, strlen(calibration::rubric_hash($a, $instance)));
         $renamed = ['one' => ['max_score' => 5], 'three' => ['max_score' => 4]];
-        $this->assertNotSame(calibration::rubric_hash($a), calibration::rubric_hash($renamed));
+        $this->assertNotSame(calibration::rubric_hash($a, $instance), calibration::rubric_hash($renamed, $instance));
         $resized = ['one' => ['max_score' => 5], 'two' => ['max_score' => 5]];
-        $this->assertNotSame(calibration::rubric_hash($a), calibration::rubric_hash($resized));
+        $this->assertNotSame(calibration::rubric_hash($a, $instance), calibration::rubric_hash($resized, $instance));
+    }
+
+    /**
+     * The hash covers everything the scoring prompt is built from, and no whitespace-only difference.
+     *
+     * @return void
+     */
+    public function test_hash_covers_the_prompt_inputs_but_not_whitespace(): void {
+        $levels = self::levels();
+        $criterion = ['name' => 'One', 'max_score' => 5, 'description' => 'Opens  well.', 'levels' => $levels];
+        $instance = (object) [
+            'id' => 1, 'scoringguidance' => 'Be strict.', 'speakinglevel' => 'general', 'ptype' => 'persuasive',
+            'minseconds' => 60, 'maxseconds' => 300, 'sources' => "Source A\nSource B", 'minsources' => 1,
+        ];
+        $base = calibration::rubric_hash(['one' => $criterion], $instance);
+
+        $spaced = $criterion;
+        $spaced['description'] = "  Opens \n well. ";
+        $spaced['levels'][0]['label'] = ' ' . $levels[0]['label'] . '  ';
+        $spacedinstance = clone $instance;
+        $spacedinstance->scoringguidance = "Be \n strict.  ";
+        $this->assertSame($base, calibration::rubric_hash(['one' => $spaced], $spacedinstance));
+
+        $changes = [
+            'description' => ['description' => 'Opens badly.'],
+            'level label' => ['levels' => array_replace($levels, [0 => ['label' => 'Superb'] + $levels[0]])],
+            'level text' => ['levels' => array_replace($levels, [4 => ['description' => 'Nothing.'] + $levels[4]])],
+            'audio' => ['audio' => true],
+        ];
+        foreach ($changes as $what => $change) {
+            $this->assertNotSame($base, calibration::rubric_hash(['one' => $change + $criterion], $instance), $what);
+        }
+        $fields = [
+            'scoringguidance' => 'Be kind.', 'speakinglevel' => 'esl_beginner', 'ptype' => 'informative',
+            'minseconds' => 30, 'maxseconds' => 200, 'sources' => 'Source A', 'minsources' => 2,
+        ];
+        foreach ($fields as $field => $value) {
+            $changed = clone $instance;
+            $changed->$field = $value;
+            $this->assertNotSame($base, calibration::rubric_hash(['one' => $criterion], $changed), $field);
+        }
+    }
+
+    /**
+     * Flagging or unflagging "judged from audio" after applying stops the calibration.
+     *
+     * @return void
+     */
+    public function test_changing_the_audio_flag_stops_the_calibration(): void {
+        $this->use_rubric([
+            ['name' => 'Introduction', 'description' => 'd', 'max_score' => 5],
+            ['name' => 'Pronunciation', 'description' => 'd', 'max_score' => 5],
+        ]);
+        calibration::save($this->instance, $this->ctx, ['introduction' => [5 => 4]], [], 2);
+        $this->assertTrue(calibration::state($this->instance, $this->ctx)['applies']);
+
+        $this->use_rubric([
+            ['name' => 'Introduction', 'description' => 'd', 'max_score' => 5],
+            ['name' => 'Pronunciation', 'description' => 'd', 'max_score' => 5, 'audio' => true],
+        ]);
+        $this->assertSame('rubric', calibration::state($this->instance, $this->ctx)['reason']);
+
+        calibration::save($this->instance, $this->ctx, ['introduction' => [5 => 4]], [], 2);
+        $this->assertTrue(calibration::state($this->instance, $this->ctx)['applies']);
+        $this->use_rubric([
+            ['name' => 'Introduction', 'description' => 'd', 'max_score' => 5],
+            ['name' => 'Pronunciation', 'description' => 'd', 'max_score' => 5],
+        ]);
+        $this->assertSame('rubric', calibration::state($this->instance, $this->ctx)['reason']);
+        $input = [self::entry('Introduction', 5)];
+        $this->assertSame($input, calibration::apply_to_criteria($input, $this->instance, $this->ctx));
+    }
+
+    /**
+     * Changing the activity's scoring guidance stops the calibration.
+     *
+     * @return void
+     */
+    public function test_changing_the_scoring_guidance_stops_the_calibration(): void {
+        $this->use_mixed_rubric();
+        calibration::save($this->instance, $this->ctx, ['introduction' => [5 => 4]], [], 2);
+        $this->instance->scoringguidance = 'Mark the opening hard.';
+        $this->assertSame('rubric', calibration::state($this->instance, $this->ctx)['reason']);
+    }
+
+    /**
+     * An audio scoring client double reporting this model.
+     *
+     * @param string $model The model.
+     * @return gemini_audio_client
+     */
+    private static function audio(string $model): gemini_audio_client {
+        return new gemini_audio_client('test-key', $model);
+    }
+
+    /**
+     * An audio criterion is adjusted while the audio model matches the one recorded on save.
+     *
+     * @return void
+     */
+    public function test_audio_criterion_applies_when_the_audio_model_matches(): void {
+        $this->use_mixed_rubric();
+        route_resolver::set_test_audio(self::audio('audio-one'));
+        $id = calibration::save($this->instance, $this->ctx, ['pronunciation' => [5 => 4]], ['pronunciation' => ['n' => 10]], 2);
+
+        $stats = json_decode((string) calibration::active((int) $this->instance->id)->stats, true);
+        $this->assertSame(['route' => 'gemini', 'model' => 'audio-one'], $stats['_audio']);
+        $this->assertSame(['n' => 10], $stats['pronunciation']);
+
+        $audio = self::entry('Pronunciation', 5, ['basis' => audio_criteria::BASIS_AUDIO, 'provisional' => false]);
+        $out = calibration::apply_to_criteria([$audio], $this->instance, $this->ctx);
+        $this->assertSame(4, $out[0]['score']);
+        $this->assertSame($id, $out[0]['calibrationid']);
+        $this->assertFalse(calibration::state($this->instance, $this->ctx)['audiostopped']);
+    }
+
+    /**
+     * A different audio model stops only the audio criteria, and the state says so.
+     *
+     * @return void
+     */
+    public function test_audio_criterion_skipped_when_the_audio_model_changed(): void {
+        $this->use_mixed_rubric();
+        route_resolver::set_test_audio(self::audio('audio-one'));
+        calibration::save($this->instance, $this->ctx, ['pronunciation' => [5 => 4], 'introduction' => [5 => 4]], [], 2);
+        route_resolver::set_test_audio(self::audio('audio-two'));
+
+        $audio = self::entry('Pronunciation', 5, ['basis' => audio_criteria::BASIS_AUDIO, 'provisional' => false]);
+        $out = calibration::apply_to_criteria([$audio, self::entry('Introduction', 5)], $this->instance, $this->ctx);
+        $this->assertSame($audio, $out[0]);
+        $this->assertSame(4, $out[1]['score']);
+        $state = calibration::state($this->instance, $this->ctx);
+        $this->assertTrue($state['applies']);
+        $this->assertTrue($state['audiostopped']);
+    }
+
+    /**
+     * With no audio model recorded (audio scoring was off on save), audio criteria are never adjusted.
+     *
+     * @return void
+     */
+    public function test_audio_criterion_skipped_when_no_audio_model_was_recorded(): void {
+        $this->use_mixed_rubric();
+        route_resolver::set_test_audio(null);
+        calibration::save($this->instance, $this->ctx, ['pronunciation' => [5 => 4]], [], 2);
+        route_resolver::set_test_audio(self::audio('audio-one'));
+
+        $audio = self::entry('Pronunciation', 5, ['basis' => audio_criteria::BASIS_AUDIO, 'provisional' => false]);
+        $this->assertSame([$audio], calibration::apply_to_criteria([$audio], $this->instance, $this->ctx));
+        $this->assertTrue(calibration::state($this->instance, $this->ctx)['audiostopped']);
+
+        // A row from before the key existed reads the same way.
+        global $DB;
+        $DB->set_field('presenterai_calibration', 'stats', '{}', ['presenteraiid' => $this->instance->id]);
+        $this->assertSame([$audio], calibration::apply_to_criteria([$audio], $this->instance, $this->ctx));
+    }
+
+    /**
+     * A table that moves a level more than one step, leaves 1 to the maximum, or isn't monotone is not
+     * saved and, planted in a row by hand, not applied; other criteria still are.
+     *
+     * @return void
+     */
+    public function test_tables_outside_the_fit_rules_are_dropped(): void {
+        global $DB;
+        $this->use_rubric([
+            ['name' => 'Introduction', 'description' => 'd', 'max_score' => 5],
+            ['name' => 'Body', 'description' => 'd', 'max_score' => 5],
+        ]);
+        $bad = [
+            'shift of two' => [5 => 3],
+            'below one' => [1 => 0],
+            'above the maximum' => [5 => 6],
+            'level above the maximum' => [6 => 5],
+            'not monotone' => [3 => 4, 4 => 3],
+        ];
+        foreach ($bad as $what => $table) {
+            $id = calibration::save($this->instance, $this->ctx, ['introduction' => $table, 'body' => [5 => 4]], [], 2);
+            $this->assertSame(['body' => [5 => 4]], calibration::active((int) $this->instance->id)->tables, $what);
+
+            $DB->set_field('presenterai_calibration', 'mapping', json_encode([
+                'introduction' => array_map('intval', $table),
+                'body' => ['5' => 4],
+            ], JSON_FORCE_OBJECT), ['id' => $id]);
+            $input = [];
+            foreach (array_keys($table) as $from) {
+                $input[] = self::entry('Introduction', (int) $from);
+            }
+            $out = calibration::apply_to_criteria(array_merge($input, [self::entry('Body', 5)]), $this->instance, $this->ctx);
+            $this->assertSame($input, array_slice($out, 0, count($input)), $what);
+            $this->assertSame(4, end($out)['score'], $what);
+        }
+
+        $this->expectException(\invalid_parameter_exception::class);
+        calibration::save($this->instance, $this->ctx, ['introduction' => [5 => 3]], [], 2);
     }
 
     /**
@@ -236,7 +433,7 @@ final class calibration_test extends \advanced_testcase {
         global $DB;
         $this->use_mixed_rubric();
         $first = calibration::save($this->instance, $this->ctx, ['introduction' => [5 => 4]], ['n' => 1], 2);
-        $second = calibration::save($this->instance, $this->ctx, ['introduction' => [5 => 3]], ['n' => 2], 2);
+        $second = calibration::save($this->instance, $this->ctx, ['introduction' => [4 => 3]], ['n' => 2], 2);
 
         $this->assertSame(2, $DB->count_records('presenterai_calibration', ['presenteraiid' => $this->instance->id]));
         $this->assertSame(
@@ -246,7 +443,7 @@ final class calibration_test extends \advanced_testcase {
         $active = calibration::active((int) $this->instance->id);
         $this->assertSame($second, (int) $active->id);
         $this->assertNotSame($first, $second);
-        $this->assertSame(['introduction' => [5 => 3]], $active->tables);
+        $this->assertSame(['introduction' => [4 => 3]], $active->tables);
         $this->assertSame('openai', $active->route);
         $this->assertSame('fake-model', $active->model);
         $this->assertSame(2, (int) $active->appliedby);
@@ -263,7 +460,7 @@ final class calibration_test extends \advanced_testcase {
         $DB->set_field('presenterai', 'sources', 'A source, 2020', ['id' => $this->instance->id]);
         $this->instance->sources = 'A source, 2020';
         $id = calibration::save($this->instance, $this->ctx, [
-            'introduction' => [5 => 4, 9 => 2],
+            'introduction' => [5 => 4],
             'gestures' => [5 => 4],
             'citing' => [5 => 4],
             'nonesuch' => [5 => 4],
@@ -345,6 +542,7 @@ final class calibration_test extends \advanced_testcase {
      */
     public function test_apply_skips_audio_criterion_scored_from_the_transcript(): void {
         $this->use_mixed_rubric();
+        route_resolver::set_test_audio(self::audio('audio-one'));
         calibration::save($this->instance, $this->ctx, ['pronunciation' => [5 => 4]], [], 2);
 
         $transcript = self::entry('Pronunciation', 5, ['basis' => audio_criteria::BASIS_TRANSCRIPT, 'provisional' => false]);
@@ -468,7 +666,7 @@ final class calibration_test extends \advanced_testcase {
      */
     public function test_state_without_a_row(): void {
         $state = calibration::state($this->instance, $this->ctx);
-        $this->assertSame(['row' => null, 'applies' => false, 'reason' => ''], $state);
+        $this->assertSame(['row' => null, 'applies' => false, 'reason' => '', 'audiostopped' => false], $state);
         $this->assertNull(calibration::active((int) $this->instance->id));
     }
 

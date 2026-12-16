@@ -22,11 +22,14 @@ use mod_presenterai\local\ai\route_resolver;
  * An activity's active calibration, and how the scorer applies it.
  *
  * A calibration is a table per criterion that says, for each level the AI
- * gives, the level to report instead. It was measured against one rubric and
- * one scoring model, so it applies only while both are unchanged: a changed
- * criterion name or maximum, or a different route or model, switches it off
- * until someone calibrates again. Rows are never deleted, so a score that
- * was adjusted can still say when.
+ * gives, the level to report instead. It was measured against one scoring
+ * prompt and one scoring model, so it applies only while both are unchanged:
+ * a changed criterion (name, maximum, description, level text or audio flag),
+ * a changed scoring setting of the activity (rubric_hash()), or a different
+ * route or model switches it off until someone calibrates again. A criterion
+ * judged from audio is also tied to the audio scoring model recorded when it
+ * was applied. Rows are never deleted, so a score that was adjusted can still
+ * say when.
  *
  * @package    mod_presenterai
  * @copyright  2026 Saylor Academy
@@ -44,6 +47,9 @@ final class calibration {
 
     /** @var string The route of Moodle core AI, which doesn't say which model answered. */
     private const ROUTE_CORE = 'core';
+
+    /** @var string The reserved key in a calibration's stats that records the audio scoring route and model. */
+    public const STATS_AUDIO = '_audio';
 
     /**
      * The criteria that can be calibrated: spoken, and scored by the model.
@@ -68,18 +74,58 @@ final class calibration {
     }
 
     /**
-     * A fingerprint of the calibratable criteria: their names and maxima, in no particular order.
+     * A fingerprint of everything the scoring prompt is built from that a calibration depends on.
      *
-     * @param array[] $eligible As eligible() returns them.
+     * For each eligible criterion: its normalised name, maximum, description, written levels (score,
+     * label and text, as the prompt gets them) and "judged from audio" flag. For the activity: the
+     * scoring fields scorer::model_criteria() passes to scoring_prompt::build(), which are the scoring
+     * guidance, speaking level, presentation type, the time limits and the assigned sources with how
+     * many must be cited. Criteria order is ignored, and so is any difference in whitespace alone.
+     * Inputs that vary per attempt (topic, transcript, length, slides, visual evidence, previous score)
+     * are left out, and so are the criteria a calibration never touches (visual and code-scored).
+     *
+     * @param array $eligible As eligible() returns them.
+     * @param \stdClass $instance The presenterai row.
      * @return string A sha1 hash.
      */
-    public static function rubric_hash(array $eligible): string {
-        $map = [];
+    public static function rubric_hash(array $eligible, \stdClass $instance): string {
+        $criteria = [];
         foreach ($eligible as $name => $criterion) {
-            $map[(string) $name] = max(1, (int) ($criterion['max_score'] ?? 0));
+            $levels = [];
+            foreach (rubric_manager::normalise_levels($criterion['levels'] ?? null) ?? [] as $level) {
+                $levels[] = [(int) $level['score'], self::squash($level['label']), self::squash($level['description'])];
+            }
+            $criteria[self::squash((string) $name)] = [
+                'max' => max(1, (int) ($criterion['max_score'] ?? 0)),
+                'description' => self::squash((string) ($criterion['description'] ?? '')),
+                'levels' => $levels,
+                'audio' => !empty($criterion['audio']),
+            ];
         }
-        ksort($map, SORT_STRING);
-        return sha1((string) json_encode($map));
+        ksort($criteria, SORT_STRING);
+        $settings = [
+            'guidance' => self::squash((string) ($instance->scoringguidance ?? '')),
+            'level' => self::squash((string) ($instance->speakinglevel ?? '')),
+            'ptype' => self::squash((string) ($instance->ptype ?? '')),
+            'minseconds' => (int) ($instance->minseconds ?? 0),
+            'maxseconds' => (int) ($instance->maxseconds ?? 0),
+            'sources' => sources::parse($instance->sources ?? null),
+            'minsources' => sources::required($instance),
+        ];
+        return sha1((string) json_encode(['criteria' => $criteria, 'settings' => $settings]));
+    }
+
+    /**
+     * The audio scoring route and model now, both '' when audio scoring is off.
+     *
+     * @return string[] ['route' => string, 'model' => string].
+     */
+    public static function current_audio_model(): array {
+        $client = route_resolver::audio_client();
+        if ($client === null) {
+            return ['route' => '', 'model' => ''];
+        }
+        return ['route' => (string) $client->route(), 'model' => (string) $client->model()];
     }
 
     /**
@@ -116,7 +162,8 @@ final class calibration {
      *
      * @param int $presenteraiid The activity.
      * @return \stdClass|null The row, with 'tables' as normalised name => [level => level]; null when none.
-     *     A mapping that can't be read leaves 'tables' empty.
+     *     A mapping that can't be read leaves 'tables' empty, and a criterion's table that breaks the fit's
+     *     rules (valid_table()) is left out.
      */
     public static function active(int $presenteraiid): ?\stdClass {
         global $DB;
@@ -142,11 +189,14 @@ final class calibration {
                 }
                 $clean = [];
                 foreach ($table as $from => $to) {
-                    if (is_numeric($from) && is_int($to) && (string) (int) $from === (string) $from) {
-                        $clean[(int) $from] = $to;
+                    if (!is_int($to) || (string) (int) $from !== (string) $from) {
+                        // One unreadable entry and the whole table is suspect.
+                        $clean = [];
+                        break;
                     }
+                    $clean[(int) $from] = $to;
                 }
-                if (!empty($clean)) {
+                if (!empty($clean) && self::valid_table($clean, null)) {
                     $row->tables[rubric_manager::normalise_name((string) $name)] = $clean;
                 }
             }
@@ -159,9 +209,12 @@ final class calibration {
      *
      * @param \stdClass $instance The presenterai row.
      * @param \context $ctx The activity's context.
-     * @return array ['row' => ?\stdClass, 'applies' => bool, 'reason' => '' | 'core' | 'rubric' | 'model'].
-     *     'core': scoring runs on Moodle core AI; 'rubric': a calibratable criterion's name or maximum changed;
-     *     'model': the scoring route or model differs from the one measured. Checked in that order..
+     * @return array ['row' => ?\stdClass, 'applies' => bool, 'reason' => '' | 'core' | 'rubric' | 'model',
+     *     'audiostopped' => bool]. 'core': scoring runs on Moodle core AI; 'rubric': rubric_hash() changed, so a
+     *     calibratable criterion or one of the activity's scoring settings changed; 'model': the scoring route or
+     *     model differs from the one measured. Checked in that order. 'audiostopped': the calibration applies,
+     *     but its tables for criteria judged from audio don't, because the audio scoring model now isn't the
+     *     one recorded when it was applied (or none was).
      */
     public static function state(\stdClass $instance, \context $ctx): array {
         return self::evaluate($instance, $ctx)['state'];
@@ -190,19 +243,20 @@ final class calibration {
                 continue;
             }
             $key = rubric_manager::normalise_name((string) $entry['name']);
-            if (!isset($row->tables[$key]) || !isset($evaluated['eligible'][$key]) || empty($entry['assessed'])) {
+            if (!isset($evaluated['tables'][$key]) || empty($entry['assessed'])) {
                 continue;
             }
             $def = $evaluated['eligible'][$key];
             $score = (int) ($entry['score'] ?? 0);
             $max = max(1, (int) $def['max_score']);
-            $to = $row->tables[$key][$score] ?? null;
+            $to = $evaluated['tables'][$key][$score] ?? null;
             if ($to === null || $to === $score || $to < 1 || $to > $max) {
                 continue;
             }
-            // An audio criterion is only calibrated when the audio scored it: the table was
-            // measured on audio scores, not on the transcript fallback.
-            if (!empty($def['audio']) && ($entry['basis'] ?? null) !== audio_criteria::BASIS_AUDIO) {
+            // An audio criterion is only calibrated when the audio scored it, with the audio model the
+            // table was measured on: not the transcript fallback, and not another audio model.
+            $fromaudio = ($entry['basis'] ?? null) === audio_criteria::BASIS_AUDIO;
+            if (!empty($def['audio']) && (!$fromaudio || !$evaluated['audiomatch'])) {
                 continue;
             }
             $criteria[$i]['ai_score'] = $score;
@@ -218,8 +272,10 @@ final class calibration {
      *
      * @param \stdClass $instance The presenterai row.
      * @param \context $ctx The activity's context.
-     * @param array $tables normalised name => [AI level => level]; names that aren't calibratable are dropped.
-     * @param array $stats How the fit was measured, kept as JSON.
+     * @param array $tables normalised name => [AI level => level]; names that aren't calibratable, and tables
+     *     that break the fit's rules (valid_table()), are dropped.
+     * @param array $stats How the fit was measured, kept as JSON. The audio scoring route and model now are
+     *     added under STATS_AUDIO.
      * @param int $userid Who applied it.
      * @return int The new row's id.
      * @throws \invalid_parameter_exception When nothing is left to save.
@@ -242,14 +298,13 @@ final class calibration {
             $max = max(1, (int) $eligible[$key]['max_score']);
             $clean = [];
             foreach ($table as $from => $to) {
-                $from = (int) $from;
-                $to = (int) $to;
-                if ($from >= 1 && $from <= $max && $to >= 1 && $to <= $max) {
-                    $clean[(string) $from] = $to;
-                }
+                $clean[(int) $from] = (int) $to;
             }
-            if (!empty($clean)) {
-                $mapping[$key] = $clean;
+            if (!empty($clean) && self::valid_table($clean, $max)) {
+                $mapping[$key] = [];
+                foreach ($clean as $from => $to) {
+                    $mapping[$key][(string) $from] = $to;
+                }
             }
         }
         if (empty($mapping)) {
@@ -257,12 +312,13 @@ final class calibration {
         }
 
         $model = self::current_model();
+        $stats[self::STATS_AUDIO] = self::current_audio_model();
         $transaction = $DB->start_delegated_transaction();
         $DB->set_field('presenterai_calibration', 'active', 0, ['presenteraiid' => (int) $instance->id, 'active' => 1]);
         $id = $DB->insert_record('presenterai_calibration', (object) [
             'presenteraiid' => (int) $instance->id,
             'rubricid' => (int) $resolved['rubricid'],
-            'rubrichash' => self::rubric_hash($eligible),
+            'rubrichash' => self::rubric_hash($eligible, $instance),
             'route' => $model['route'],
             'model' => $model['model'],
             'mapping' => json_encode($mapping, JSON_FORCE_OBJECT),
@@ -314,20 +370,34 @@ final class calibration {
     /**
      * The state, with the eligible criteria it was worked out from.
      *
+     * 'tables' are the row's tables narrowed to the eligible criteria whose levels they keep within 1 to
+     * the criterion's maximum now; the row itself is left as stored, for the page to describe.
+     *
      * @param \stdClass $instance The presenterai row.
      * @param \context $ctx The activity's context.
-     * @return array ['state' => as state() returns, 'eligible' => array[]].
+     * @return array ['state' => as state() returns, 'eligible' => array[], 'tables' => array, 'audiomatch' => bool].
      */
     private static function evaluate(\stdClass $instance, \context $ctx): array {
         $row = self::active((int) $instance->id);
         if ($row === null) {
-            return ['state' => ['row' => null, 'applies' => false, 'reason' => ''], 'eligible' => []];
+            return [
+                'state' => ['row' => null, 'applies' => false, 'reason' => '', 'audiostopped' => false],
+                'eligible' => [],
+                'tables' => [],
+                'audiomatch' => false,
+            ];
         }
         $eligible = self::eligible(rubric_manager::resolve($instance, $ctx)['criteria'], $instance);
+        $tables = [];
+        foreach ($row->tables as $key => $table) {
+            if (isset($eligible[$key]) && self::valid_table($table, max(1, (int) $eligible[$key]['max_score']))) {
+                $tables[$key] = $table;
+            }
+        }
         $reason = '';
         if (!self::available()) {
             $reason = self::REASON_CORE;
-        } else if (!hash_equals((string) $row->rubrichash, self::rubric_hash($eligible))) {
+        } else if (!hash_equals((string) $row->rubrichash, self::rubric_hash($eligible, $instance))) {
             $reason = self::REASON_RUBRIC;
         } else {
             $model = self::current_model();
@@ -335,10 +405,71 @@ final class calibration {
                 $reason = self::REASON_MODEL;
             }
         }
-        if ($reason === '' && empty($row->tables)) {
-            // A mapping that can't be read doesn't apply, and isn't a rubric or model change.
-            return ['state' => ['row' => $row, 'applies' => false, 'reason' => ''], 'eligible' => $eligible];
+        $audiomatch = self::audio_matches($row);
+        $applies = $reason === '' && !empty($tables);
+        $audiostopped = false;
+        if ($applies && !$audiomatch) {
+            foreach (array_keys($tables) as $key) {
+                $audiostopped = $audiostopped || !empty($eligible[$key]['audio']);
+            }
         }
-        return ['state' => ['row' => $row, 'applies' => $reason === '', 'reason' => $reason], 'eligible' => $eligible];
+        // A mapping that can't be read doesn't apply, and isn't a rubric or model change: the reason stays ''.
+        return [
+            'state' => ['row' => $row, 'applies' => $applies, 'reason' => $reason, 'audiostopped' => $audiostopped],
+            'eligible' => $eligible,
+            'tables' => $tables,
+            'audiomatch' => $audiomatch,
+        ];
+    }
+
+    /**
+     * Whether the audio scoring model now is the one recorded when the calibration was applied.
+     *
+     * @param \stdClass $row A calibration row.
+     * @return bool False when none was recorded, or audio scoring was off then or is off now.
+     */
+    private static function audio_matches(\stdClass $row): bool {
+        $stats = json_decode((string) ($row->stats ?? ''), true);
+        $recorded = is_array($stats) ? ($stats[self::STATS_AUDIO] ?? null) : null;
+        if (!is_array($recorded) || !is_string($recorded['model'] ?? null) || $recorded['model'] === '') {
+            return false;
+        }
+        $now = self::current_audio_model();
+        return (string) ($recorded['route'] ?? '') === $now['route'] && $recorded['model'] === $now['model'];
+    }
+
+    /**
+     * Whether an adjustment table keeps the fit's rules: every level from 1 (to the maximum, when one is
+     * given), no level moved more than calibration_fit::MAX_SHIFT, and a higher AI level never reported
+     * lower than a lower one.
+     *
+     * @param int[] $table AI level => reported level.
+     * @param int|null $max The criterion's maximum, or null when it isn't known here.
+     * @return bool
+     */
+    private static function valid_table(array $table, ?int $max): bool {
+        ksort($table);
+        $previous = null;
+        foreach ($table as $from => $to) {
+            $from = (int) $from;
+            if ($from < 1 || $to < 1 || ($max !== null && ($from > $max || $to > $max))) {
+                return false;
+            }
+            if (abs($to - $from) > calibration_fit::MAX_SHIFT || ($previous !== null && $to < $previous)) {
+                return false;
+            }
+            $previous = $to;
+        }
+        return true;
+    }
+
+    /**
+     * Text trimmed, with each run of whitespace made one space.
+     *
+     * @param string $text The text.
+     * @return string
+     */
+    private static function squash(string $text): string {
+        return (string) preg_replace('/\s+/u', ' ', trim($text));
     }
 }
