@@ -141,6 +141,13 @@ final class calibration_generator_test extends \advanced_testcase {
         $this->assertSame(['middling'], calibration_generator::tiers_for(1));
         $this->assertSame(['middling' => 1, 'weak' => 1], self::tally(calibration_generator::tiers_for(2)));
         $this->assertCount(20, calibration_generator::tiers_for(20));
+
+        // The order is shuffled: over many runs more than one order comes out.
+        $orders = [];
+        for ($i = 0; $i < 40; $i++) {
+            $orders[implode(',', calibration_generator::tiers_for(8))] = true;
+        }
+        $this->assertGreaterThan(1, count($orders));
     }
 
     /**
@@ -157,8 +164,32 @@ final class calibration_generator_test extends \advanced_testcase {
         $this->assertStringContainsString('https://example.org/grid', $prompt['user']);
         $this->assertStringContainsString('280 words', $prompt['user']);
         $this->assertStringContainsString('persuasive', $prompt['user']);
+        $this->assertStringContainsString('roughly 2 minutes', $prompt['user']);
+        $this->assertStringContainsString('cites at least 1 of them', $prompt['user']);
         $this->assertStringContainsString('Never state or hint at how good the speech is', $prompt['system']);
         $this->assertStringContainsString('no title, no headings, no stage directions', $prompt['system']);
+    }
+
+    /**
+     * Each tier brings its own wording, and only its own.
+     *
+     * @return void
+     */
+    public function test_each_tier_has_its_own_wording(): void {
+        $weak = calibration_generator::prompt($this->instance, $this->ctx, 'weak')['user'];
+        $middling = calibration_generator::prompt($this->instance, $this->ctx, 'middling')['user'];
+        $strong = calibration_generator::prompt($this->instance, $this->ctx, 'strong')['user'];
+
+        $this->assertStringContainsString('a weak speech', $weak);
+        $this->assertStringContainsString('its conclusion is brief', $middling);
+        $this->assertStringContainsString('a middling speech', $middling);
+        $this->assertStringContainsString('a strong speech', $strong);
+        foreach (['a weak speech' => $weak, 'a middling speech' => $middling, 'a strong speech' => $strong] as $label => $text) {
+            foreach (['a weak speech', 'a middling speech', 'a strong speech'] as $other) {
+                $this->assertSame($other === $label, str_contains($text, $other), $label . ' vs ' . $other);
+            }
+        }
+        $this->assertCount(3, array_unique([$weak, $middling, $strong]));
     }
 
     /**
@@ -185,7 +216,7 @@ final class calibration_generator_test extends \advanced_testcase {
     }
 
     /**
-     * The rubric's criteria and their top and bottom levels are in the prompt, and the scorer's guidance is not.
+     * The rubric's criteria and their level 5 and level 1 text are in the prompt, and the scorer's guidance is not.
      *
      * @return void
      */
@@ -193,12 +224,61 @@ final class calibration_generator_test extends \advanced_testcase {
         global $DB;
         $DB->set_field('presenterai', 'scoringguidance', 'Be harsh on conclusions.', ['id' => $this->instance->id]);
         $this->instance->scoringguidance = 'Be harsh on conclusions.';
-        $names = array_column(\mod_presenterai\local\rubric_manager::default_criteria(), 'name');
+        $this->use_rubric([[
+            'name' => 'Opening hook',
+            'description' => 'plain description',
+            'max_score' => 5,
+            'levels' => [
+                ['score' => 5, 'label' => 'Gripping', 'description' => 'Opens with a vivid story.'],
+                ['score' => 4, 'label' => 'Good', 'description' => 'Four text.'],
+                ['score' => 3, 'label' => 'Fair', 'description' => 'Three text.'],
+                ['score' => 2, 'label' => 'Weak', 'description' => 'Two text.'],
+                ['score' => 1, 'label' => 'Missing', 'description' => 'Starts with no hook at all.'],
+            ],
+        ], ['name' => 'Pacing', 'description' => 'Steady pace throughout.', 'max_score' => 5]]);
 
         $prompt = calibration_generator::prompt($this->instance, $this->ctx, 'strong');
 
-        $this->assertStringContainsString((string) $names[0], $prompt['user']);
+        $this->assertStringContainsString('Opening hook | 5: Gripping Opens with a vivid story.', $prompt['user']);
+        $this->assertStringContainsString('| 1: Missing Starts with no hook at all.', $prompt['user']);
+        $this->assertStringNotContainsString('Four text.', $prompt['user']);
+        $this->assertStringContainsString('Pacing: Steady pace throughout.', $prompt['user']);
         $this->assertStringNotContainsString('Be harsh on conclusions.', $prompt['user'] . $prompt['system']);
+    }
+
+    /**
+     * A long topic and long rubric text are cut to the scoring prompt's topic limit.
+     *
+     * @return void
+     */
+    public function test_prompt_caps_topic_and_rubric_text(): void {
+        global $DB;
+        $cap = \mod_presenterai\local\scoring_prompt::MAX_TOPIC_CHARS;
+        // A topic title column is shorter than the cap, so the name fallback carries the long text.
+        $DB->delete_records('presenterai_topic');
+        $this->instance->name = str_repeat('T', $cap + 50);
+        $this->use_rubric([['name' => 'Pacing', 'description' => str_repeat('D', $cap + 50), 'max_score' => 5]]);
+
+        $user = calibration_generator::prompt($this->instance, $this->ctx, 'weak')['user'];
+
+        $this->assertStringContainsString(str_repeat('T', $cap), $user);
+        $this->assertStringNotContainsString(str_repeat('T', $cap + 1), $user);
+        $this->assertStringContainsString(str_repeat('D', $cap), $user);
+        $this->assertStringNotContainsString(str_repeat('D', $cap + 1), $user);
+    }
+
+    /**
+     * Point the activity at a new rubric with these criteria.
+     *
+     * @param array[] $criteria Rubric criteria as the editor stores them.
+     * @return void
+     */
+    private function use_rubric(array $criteria): void {
+        global $DB;
+        $gen = $this->getDataGenerator()->get_plugin_generator('mod_presenterai');
+        $rubric = $gen->create_rubric(['contextid' => $this->ctx->id, 'criteria' => json_encode($criteria)]);
+        $DB->set_field('presenterai', 'rubricid', $rubric->id, ['id' => $this->instance->id]);
+        $this->instance->rubricid = $rubric->id;
     }
 
     /**
@@ -228,7 +308,28 @@ final class calibration_generator_test extends \advanced_testcase {
         $this->assertArrayNotHasKey('temperature', $client->calls[0][2]);
         $this->assertArrayNotHasKey('schema', $client->calls[0][2]);
         $this->assertSame((int) $this->teacher->id, $client->calls[0][2]['userid']);
+        $this->assertSame((int) $this->ctx->id, $client->calls[0][2]['contextid']);
+        $this->assertSame(120, $client->calls[0][2]['timeout']);
+        // 280 words at the midpoint of the limits: 2 tokens a word plus headroom.
+        $this->assertSame(min(4096, 2 * 280 + 400), $client->calls[0][2]['max_tokens']);
         $this->assertStringNotContainsString('strong', json_encode($row));
+    }
+
+    /**
+     * A long talk's token allowance stops at 4096.
+     *
+     * @return void
+     */
+    public function test_max_tokens_is_capped_at_4096(): void {
+        $client = scorer_test::fake_client([self::SPEECH]);
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
+        $this->instance->minseconds = 1800;
+        $this->instance->maxseconds = 3600;
+
+        calibration_generator::generate($this->placeholder(), $this->instance, $this->ctx, 'strong');
+
+        $this->assertSame(4096, $client->calls[0][2]['max_tokens']);
+        $this->assertStringContainsString('6300 words', $client->calls[0][1]);
     }
 
     /**
@@ -434,6 +535,30 @@ final class calibration_generator_test extends \advanced_testcase {
             $this->assertSame(ai_exception::NOT_CONFIGURED, $e->reason);
         }
         $this->assertSame(0, $DB->count_records('presenterai_calsample'));
+
+        // The refusal didn't count: every run the limit allows is still there.
+        route_resolver::set_test_stt(scorer_test::fake_stt([]));
+        for ($i = 0; $i < rate_limiter::CALGENERATE_MAX; $i++) {
+            $this->assertSame(1, calibration_generator::start($this->instance, 1, (int) $this->teacher->id));
+        }
+    }
+
+    /**
+     * A sample written while the route is core fails with no model call, for its own reason.
+     *
+     * @return void
+     */
+    public function test_a_sample_generated_on_the_core_route_fails_with_no_call(): void {
+        global $DB;
+        $client = $this->core_client();
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
+        $sample = $this->placeholder();
+        $this->expectOutputRegex('/was not written \(unavailable on the core route\)/');
+
+        calibration_generator::generate($sample, $this->instance, $this->ctx, 'middling');
+
+        $this->assertSame('failed', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $sample->id]));
+        $this->assertSame(0, $DB->count_records('presenterai_aiusage'));
     }
 
     /**

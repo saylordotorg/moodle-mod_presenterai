@@ -82,26 +82,25 @@ final class calibration_generator {
         $sources = sources::parse($instance->sources ?? null);
         $required = sources::required($instance);
 
-        $system = 'You write realistic sample speeches for a public speaking course. Write only the words one learner '
-            . 'speaks aloud, as plain text: no title, no headings, no stage directions, no notes and no commentary. '
-            . 'Never state or hint at how good the speech is meant to be.';
-
-        $user = 'Write one speech for a ' . self::describe_type($instance) . '. Topic: ' . $topic . '. '
-            . 'Make it about ' . $words . ' words long, roughly ' . self::format_minutes($words)
-            . ' at a natural speaking pace.';
+        $user = prompt_text::get('prompt:cal_user', (object) [
+            'type' => self::describe_type($instance),
+            'topic' => $topic,
+            'words' => $words,
+            'minutes' => self::format_minutes($words),
+        ]);
         if (!empty($sources)) {
-            $user .= "\n\nThe speaker may cite these sources aloud, by name:\n- " . implode("\n- ", $sources);
-            $user .= $required > 0
-                ? "\nA strong speech cites at least {$required} of them."
-                : '';
+            $user .= "\n\n" . prompt_text::get('prompt:cal_sources') . "\n- " . implode("\n- ", $sources);
+            if ($required > 0) {
+                $user .= "\n" . prompt_text::get('prompt:cal_sources_min', $required);
+            }
         }
         $user .= "\n\n" . self::tier_text($tier);
 
         $rubric = self::rubric_lines($instance, $ctx);
         if ($rubric !== '') {
-            $user .= "\n\nThe speech will be marked on this rubric. Let its quality differ on these points as described:\n"
-                . $rubric;
+            $user .= "\n\n" . prompt_text::get('prompt:cal_rubric') . "\n" . $rubric;
         }
+        $system = prompt_text::get('prompt:cal_system');
         return ['system' => $system, 'user' => $user];
     }
 
@@ -120,8 +119,12 @@ final class calibration_generator {
         global $DB;
 
         $userid = (int) $sample->createdby;
-        if (!has_capability('mod/presenterai:useai', $ctx, $userid) || !calibration::available()) {
+        if (!has_capability('mod/presenterai:useai', $ctx, $userid)) {
             self::fail($sample, 'not allowed');
+            return;
+        }
+        if (!calibration::available()) {
+            self::fail($sample, 'unavailable on the core route');
             return;
         }
         $client = route_resolver::client_for(route_resolver::PURPOSE_SCORE);
@@ -234,10 +237,10 @@ final class calibration_generator {
         if (!empty($topics)) {
             $title = trim((string) reset($topics)->title);
             if ($title !== '') {
-                return $title;
+                return \core_text::substr($title, 0, scoring_prompt::MAX_TOPIC_CHARS);
             }
         }
-        return trim((string) ($instance->name ?? ''));
+        return \core_text::substr(trim((string) ($instance->name ?? '')), 0, scoring_prompt::MAX_TOPIC_CHARS);
     }
 
     /**
@@ -249,7 +252,9 @@ final class calibration_generator {
     private static function describe_type(\stdClass $instance): string {
         $ptype = strtolower(trim((string) ($instance->ptype ?? '')));
         $type = in_array($ptype, ['persuasive', 'informative', 'practice', 'entertain'], true) ? $ptype : 'general';
-        $phrase = $type === 'general' ? 'speech' : $type . ' speech';
+        $phrase = $type === 'general'
+            ? prompt_text::get('prompt:cal_type_general')
+            : prompt_text::get('prompt:cal_type', $type);
         $level = rubric_manager::clean_level((string) ($instance->speakinglevel ?? ''));
         $esl = [
             rubric_manager::LEVEL_ESL_BEGINNER,
@@ -257,8 +262,7 @@ final class calibration_generator {
             rubric_manager::LEVEL_ESL_ADVANCED,
         ];
         if (in_array($level, $esl, true)) {
-            $phrase .= ' by a speaker learning English at the ' . substr($level, 4) . ' level, '
-                . 'so the language stays within that level';
+            $phrase .= prompt_text::get('prompt:cal_esl', substr($level, 4));
         }
         return $phrase;
     }
@@ -271,7 +275,7 @@ final class calibration_generator {
      */
     private static function format_minutes(int $words): string {
         $minutes = round($words / self::WORDS_PER_MINUTE, 1);
-        return ($minutes == (int) $minutes ? (int) $minutes : $minutes) . ' minutes';
+        return ($minutes == (int) $minutes ? (int) $minutes : $minutes) . ' ' . ($minutes == 1 ? 'minute' : 'minutes');
     }
 
     /**
@@ -281,17 +285,7 @@ final class calibration_generator {
      * @return string
      */
     private static function tier_text(string $tier): string {
-        switch ($tier) {
-            case 'weak':
-                return 'Quality: a weak speech. It has no clear thesis, its support is thin or missing, it ends abruptly, '
-                    . 'and it cites few or no sources.';
-            case 'strong':
-                return 'Quality: a strong speech. It meets every top-level description in the rubric below, with a clear '
-                    . 'thesis, well organized and well supported points, and a strong conclusion.';
-            default:
-                return 'Quality: a middling speech. It has a thesis and some structure, but its support is uneven, '
-                    . 'its language is plain, and its conclusion is brief.';
-        }
+        return prompt_text::get('prompt:cal_tier_' . (in_array($tier, self::TIERS, true) ? $tier : 'middling'));
     }
 
     /**
@@ -305,18 +299,28 @@ final class calibration_generator {
         $lines = [];
         $eligible = calibration::eligible(rubric_manager::resolve($instance, $ctx)['criteria'], $instance);
         foreach ($eligible as $criterion) {
-            $line = '- ' . $criterion['name'];
+            $line = '- ' . self::cap((string) $criterion['name']);
             $levels = rubric_manager::normalise_levels($criterion['levels'] ?? null);
             if ($levels !== null) {
                 $top = reset($levels);
                 $bottom = end($levels);
-                $line .= ' | 5: ' . trim($top['label'] . ' ' . $top['description'])
-                    . ' | 1: ' . trim($bottom['label'] . ' ' . $bottom['description']);
+                $line .= ' | 5: ' . self::cap($top['label'] . ' ' . $top['description'])
+                    . ' | 1: ' . self::cap($bottom['label'] . ' ' . $bottom['description']);
             } else if (trim((string) ($criterion['description'] ?? '')) !== '') {
-                $line .= ': ' . trim((string) $criterion['description']);
+                $line .= ': ' . self::cap((string) $criterion['description']);
             }
             $lines[] = $line;
         }
         return implode("\n", $lines);
+    }
+
+    /**
+     * Text from the rubric, trimmed and cut to the length the scoring prompt allows a stated topic.
+     *
+     * @param string $text The text.
+     * @return string
+     */
+    private static function cap(string $text): string {
+        return \core_text::substr(trim($text), 0, scoring_prompt::MAX_TOPIC_CHARS);
     }
 }

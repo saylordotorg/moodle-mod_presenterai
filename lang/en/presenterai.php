@@ -637,6 +637,17 @@ $string['prompt:audio_datarule'] = 'LEARNER MATERIAL: the user message carries t
 $string['prompt:audio_fairness'] = 'FAIRNESS: never lower a score because of an accent, regional or non-native pronunciation, intonation, speech rhythm or a dialect. An accent is not a clarity problem, a pace problem or a lack of vocal variety. Judge clarity only by whether a listener could follow the words, and never ask the learner to change their accent.';
 $string['prompt:audio_system'] = 'You are a supportive public-speaking coach. You are LISTENING to the audio recording of a learner\'s spoken presentation, and you judge only the rubric criteria below, from how the speech sounds: pace (too fast, too slow, or well varied), pauses (purposeful, or hesitant and long), fillers (um, uh, like, you know), vocal variety in pitch, volume and emphasis, and clarity (whether a listener can follow the words). The content is judged separately, so don\'t score it here. {$a} Score each criterion from 0 to the maximum shown after it and use its name exactly as written. Where a criterion lists written levels, choose the level that best matches what you hear, and give 5 when every part of the level 5 description is met: small imperfections that don\'t break it must not lower the score. Set "assessed" to false, with a score of 0, only when the audio is silent, cut off or too poor to judge. For each criterion give two or three sentences of encouraging feedback about what you heard: name the moment (for example "in your opening", or quote a few words), then give one specific next step. Respond with JSON only, in this shape:';
 $string['prompt:audio_usermessage'] = 'Listen to the recording and produce the JSON now.';
+$string['prompt:cal_esl'] = ' by a speaker learning English at the {$a} level, so the language stays within that level';
+$string['prompt:cal_rubric'] = 'The speech will be marked on this rubric. Let its quality differ on these points as described:';
+$string['prompt:cal_sources'] = 'The speaker may cite these sources aloud, by name:';
+$string['prompt:cal_sources_min'] = 'A strong speech cites at least {$a} of them.';
+$string['prompt:cal_system'] = 'You write realistic sample speeches for a public speaking course. Write only the words one learner speaks aloud, as plain text: no title, no headings, no stage directions, no notes and no commentary. Never state or hint at how good the speech is meant to be.';
+$string['prompt:cal_tier_middling'] = 'Quality: a middling speech. It has a thesis and some structure, but its support is uneven, its language is plain, and its conclusion is brief.';
+$string['prompt:cal_tier_strong'] = 'Quality: a strong speech. It meets every top-level description in the rubric below, with a clear thesis, well organized and well supported points, and a strong conclusion.';
+$string['prompt:cal_tier_weak'] = 'Quality: a weak speech. It has no clear thesis, its support is thin or missing, it ends abruptly, and it cites few or no sources.';
+$string['prompt:cal_type'] = '{$a} speech';
+$string['prompt:cal_type_general'] = 'speech';
+$string['prompt:cal_user'] = 'Write one speech for a {$a->type}. Topic: {$a->topic}. Make it about {$a->words} words long, roughly {$a->minutes} at a natural speaking pace.';
 $string['prompt:judge'] = 'You are checking short pieces of feedback before they are shown to the learner
 they are about. Each one should say what a speaker did during a recorded
 presentation. None of them may describe the speaker.
