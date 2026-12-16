@@ -1638,4 +1638,48 @@ final class scorer_test extends \advanced_testcase {
         $this->assertCount(1, $client->calls);
         $this->assertSame('failed', $this->reload((int) $rec->id)->status);
     }
+
+    /**
+     * The extracted model path allowlists what the model returned and logs one usage row for the given user.
+     *
+     * @return void
+     */
+    public function test_model_criteria_returns_allowlisted_criteria_and_logs_usage(): void {
+        global $DB;
+        $client = self::fake_client([self::default_answer()]);
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
+        $prompted = [];
+        foreach (rubric_manager::resolve($this->instance, $this->ctx)['criteria'] as $criterion) {
+            $prompted[rubric_manager::normalise_name((string) $criterion['name'])] = $criterion;
+        }
+
+        $out = scorer::model_criteria([
+            'instance' => $this->instance,
+            'ctx' => $this->ctx,
+            'prompted' => $prompted,
+            'transcript' => self::TRANSCRIPT,
+            'prompt' => [
+                'topictitle' => '',
+                'durationseconds' => 60,
+                'slides' => '',
+                'visualblock' => '',
+                'wantsummary' => false,
+                'previous' => null,
+            ],
+            'userid' => (int) $this->learner->id,
+            'recordingid' => 0,
+            'bucket' => 'score',
+            'bucketmax' => rate_limiter::SCORE_MAX,
+            'bucketwindow' => rate_limiter::SCORE_WINDOW,
+        ]);
+
+        $this->assertCount(count($prompted), $out['criteria']);
+        $this->assertSame('A clear talk.', $out['decoded']['overall']);
+        $this->assertCount(1, $client->calls);
+        $usage = $DB->get_records('presenterai_aiusage');
+        $this->assertCount(1, $usage);
+        $row = reset($usage);
+        $this->assertSame((int) $this->learner->id, (int) $row->userid);
+        $this->assertSame(0, (int) $row->recordingid);
+    }
 }
