@@ -429,6 +429,8 @@ final class score_manager_test extends \advanced_testcase {
             $base + ['ai_score' => 2.5, 'calibrated' => true],
             $base + ['ai_score' => -1, 'calibrated' => true],
             $base + ['ai_score' => 0, 'calibrated' => true, 'calibrationid' => 0],
+            $base + ['ai_score' => 1, 'calibrated' => true, 'calibrationid' => '7.9'],
+            $base + ['ai_score' => 1, 'calibrated' => true, 'calibrationid' => '12'],
         ])]);
         $this->assertSame(5, $decoded[0]['ai_score']);
         $this->assertTrue($decoded[0]['calibrated']);
@@ -439,6 +441,8 @@ final class score_manager_test extends \advanced_testcase {
         }
         $this->assertSame(0, $decoded[7]['ai_score']);
         $this->assertArrayNotHasKey('calibrationid', $decoded[7]);
+        $this->assertArrayNotHasKey('calibrationid', $decoded[8]);
+        $this->assertSame(12, $decoded[9]['calibrationid']);
     }
 
     /**

@@ -108,6 +108,88 @@ final class calibration_test extends \advanced_testcase {
     }
 
     /**
+     * A scoring model double that reports this route and model.
+     *
+     * @param string $route The route.
+     * @param string $model The model.
+     * @return client_interface
+     */
+    private static function client(string $route, string $model): client_interface {
+        return new class ($route, $model) implements client_interface {
+            /**
+             * Hold the route and model.
+             *
+             * @param string $route The route.
+             * @param string $model The model.
+             */
+            public function __construct(
+                /** @var string The route. */
+                private string $route,
+                /** @var string The model. */
+                private string $model
+            ) {
+            }
+
+            /**
+             * Answer nothing.
+             *
+             * @param string $system The system prompt.
+             * @param string $user The user message.
+             * @param array $opts The options.
+             * @return string
+             */
+            public function generate_text(string $system, string $user, array $opts = []): string {
+                return '';
+            }
+
+            /**
+             * Whether images are accepted.
+             *
+             * @return bool
+             */
+            public function supports_images(): bool {
+                return true;
+            }
+
+            /**
+             * Whether structured output is claimed.
+             *
+             * @return bool
+             */
+            public function supports_json_schema(): bool {
+                return true;
+            }
+
+            /**
+             * The route.
+             *
+             * @return string
+             */
+            public function route(): string {
+                return $this->route;
+            }
+
+            /**
+             * The model.
+             *
+             * @return string
+             */
+            public function model(): string {
+                return $this->model;
+            }
+
+            /**
+             * The last call's token usage.
+             *
+             * @return array
+             */
+            public function last_usage(): array {
+                return [];
+            }
+        };
+    }
+
+    /**
      * The resolved criteria of the activity.
      *
      * @return array[]
@@ -326,64 +408,7 @@ final class calibration_test extends \advanced_testcase {
         $this->use_mixed_rubric();
         calibration::save($this->instance, $this->ctx, ['introduction' => [5 => 4]], [], 2);
 
-        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, new class implements client_interface {
-            /**
-             * Answer nothing.
-             *
-             * @param string $system The system prompt.
-             * @param string $user The user message.
-             * @param array $opts The options.
-             * @return string
-             */
-            public function generate_text(string $system, string $user, array $opts = []): string {
-                return '';
-            }
-
-            /**
-             * Whether images are accepted.
-             *
-             * @return bool
-             */
-            public function supports_images(): bool {
-                return true;
-            }
-
-            /**
-             * Whether structured output is claimed.
-             *
-             * @return bool
-             */
-            public function supports_json_schema(): bool {
-                return true;
-            }
-
-            /**
-             * The route.
-             *
-             * @return string
-             */
-            public function route(): string {
-                return 'openai';
-            }
-
-            /**
-             * A model other than the one calibrated against.
-             *
-             * @return string
-             */
-            public function model(): string {
-                return 'another-model';
-            }
-
-            /**
-             * The last call's token usage.
-             *
-             * @return array
-             */
-            public function last_usage(): array {
-                return [];
-            }
-        });
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, self::client('openai', 'another-model'));
         $state = calibration::state($this->instance, $this->ctx);
         $this->assertFalse($state['applies']);
         $this->assertSame('model', $state['reason']);
@@ -393,6 +418,47 @@ final class calibration_test extends \advanced_testcase {
 
         $this->use_rubric([['name' => 'Opening', 'description' => 'd', 'max_score' => 5]]);
         $this->assertSame('rubric', calibration::state($this->instance, $this->ctx)['reason']);
+    }
+
+    /**
+     * Calibration is unavailable on the core route, and a calibration from another route stops applying.
+     *
+     * @return void
+     */
+    public function test_not_available_on_the_core_route(): void {
+        $this->use_mixed_rubric();
+        $this->assertTrue(calibration::available());
+        calibration::save($this->instance, $this->ctx, ['introduction' => [5 => 4]], [], 2);
+
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, self::client('core', 'core_ai'));
+        $this->assertFalse(calibration::available());
+        $state = calibration::state($this->instance, $this->ctx);
+        $this->assertFalse($state['applies']);
+        $this->assertSame('core', $state['reason']);
+        $input = [self::entry('Introduction', 5)];
+        $this->assertSame($input, calibration::apply_to_criteria($input, $this->instance, $this->ctx));
+
+        try {
+            calibration::save($this->instance, $this->ctx, ['introduction' => [5 => 3]], [], 2);
+            $this->fail('save() should refuse on the core route');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('calibration_unavailable_core', $e->errorcode);
+        }
+    }
+
+    /**
+     * A model id longer than the column still compares equal to what was stored.
+     *
+     * @return void
+     */
+    public function test_a_very_long_model_name_still_applies(): void {
+        $this->use_mixed_rubric();
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, self::client('openai', str_repeat('m', 120)));
+        calibration::save($this->instance, $this->ctx, ['introduction' => [5 => 4]], [], 2);
+
+        $this->assertTrue(calibration::state($this->instance, $this->ctx)['applies']);
+        $out = calibration::apply_to_criteria([self::entry('Introduction', 5)], $this->instance, $this->ctx);
+        $this->assertSame(4, $out[0]['score']);
     }
 
     /**

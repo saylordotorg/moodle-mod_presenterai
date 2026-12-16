@@ -39,6 +39,12 @@ final class calibration {
     /** @var string The reason a calibration is not applied: the scoring model changed. */
     public const REASON_MODEL = 'model';
 
+    /** @var string The reason a calibration is not applied: scoring runs on Moodle core AI. */
+    public const REASON_CORE = 'core';
+
+    /** @var string The route of Moodle core AI, which doesn't say which model answered. */
+    private const ROUTE_CORE = 'core';
+
     /**
      * The criteria that can be calibrated: spoken, and scored by the model.
      *
@@ -86,7 +92,23 @@ final class calibration {
         if ($client === null) {
             return ['route' => '', 'model' => ''];
         }
-        return ['route' => (string) $client->route(), 'model' => (string) $client->model()];
+        // Shortened to what the table stores, so the stored and the current values compare equal.
+        return [
+            'route' => \core_text::substr((string) $client->route(), 0, 20),
+            'model' => \core_text::substr((string) $client->model(), 0, 100),
+        ];
+    }
+
+    /**
+     * Whether calibration can be used: not while scoring runs on Moodle core AI.
+     *
+     * Core reports the same route and model whatever provider it is set to, so a calibration
+     * could never tell that the model had changed.
+     *
+     * @return bool
+     */
+    public static function available(): bool {
+        return self::current_model()['route'] !== self::ROUTE_CORE;
     }
 
     /**
@@ -137,7 +159,9 @@ final class calibration {
      *
      * @param \stdClass $instance The presenterai row.
      * @param \context $ctx The activity's context.
-     * @return array ['row' => ?\stdClass, 'applies' => bool, 'reason' => '' | 'rubric' | 'model'].
+     * @return array ['row' => ?\stdClass, 'applies' => bool, 'reason' => '' | 'core' | 'rubric' | 'model'].
+     *     'core': scoring runs on Moodle core AI; 'rubric': a calibratable criterion's name or maximum changed;
+     *     'model': the scoring route or model differs from the one measured. Checked in that order..
      */
     public static function state(\stdClass $instance, \context $ctx): array {
         return self::evaluate($instance, $ctx)['state'];
@@ -199,10 +223,14 @@ final class calibration {
      * @param int $userid Who applied it.
      * @return int The new row's id.
      * @throws \invalid_parameter_exception When nothing is left to save.
+     * @throws \moodle_exception When scoring runs on Moodle core AI.
      */
     public static function save(\stdClass $instance, \context $ctx, array $tables, array $stats, int $userid): int {
         global $DB;
 
+        if (!self::available()) {
+            throw new \moodle_exception('calibration_unavailable_core', 'mod_presenterai');
+        }
         $resolved = rubric_manager::resolve($instance, $ctx);
         $eligible = self::eligible($resolved['criteria'], $instance);
         $mapping = [];
@@ -235,8 +263,8 @@ final class calibration {
             'presenteraiid' => (int) $instance->id,
             'rubricid' => (int) $resolved['rubricid'],
             'rubrichash' => self::rubric_hash($eligible),
-            'route' => \core_text::substr($model['route'], 0, 20),
-            'model' => \core_text::substr($model['model'], 0, 100),
+            'route' => $model['route'],
+            'model' => $model['model'],
             'mapping' => json_encode($mapping, JSON_FORCE_OBJECT),
             'stats' => json_encode($stats),
             'active' => 1,
@@ -297,7 +325,9 @@ final class calibration {
         }
         $eligible = self::eligible(rubric_manager::resolve($instance, $ctx)['criteria'], $instance);
         $reason = '';
-        if (!hash_equals((string) $row->rubrichash, self::rubric_hash($eligible))) {
+        if (!self::available()) {
+            $reason = self::REASON_CORE;
+        } else if (!hash_equals((string) $row->rubrichash, self::rubric_hash($eligible))) {
             $reason = self::REASON_RUBRIC;
         } else {
             $model = self::current_model();

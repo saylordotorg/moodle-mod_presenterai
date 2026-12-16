@@ -305,8 +305,11 @@ final class score_manager {
         }
         $out = ['ai_score' => $ai, 'calibrated' => true];
         $id = $entry['calibrationid'] ?? null;
-        if (is_numeric($id) && (int) $id > 0) {
-            $out['calibrationid'] = (int) $id;
+        if (is_string($id) && preg_match('/^\d+$/', $id)) {
+            $id = (int) $id;
+        }
+        if (is_int($id) && $id > 0) {
+            $out['calibrationid'] = $id;
         }
         return $out;
     }
