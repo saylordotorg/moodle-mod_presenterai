@@ -27,15 +27,17 @@ use mod_presenterai\local\rubric_manager;
 /**
  * The "Calibrate scoring" page on calibrate.php, and its mark screen.
  *
- * Blind marking is enforced here: a sample's AI levels enter the exported context only when the
- * viewer has saved their own mark for that sample, and the mark screen never carries them. A real
+ * Blind marking is enforced here: the AI's level for a criterion on a sample enters the exported
+ * context only when the viewer has saved their own level for that criterion on that sample, and the
+ * mark screen never carries them. A real
  * attempt's learner is named, and the recording offered, only to a viewer with
  * mod/presenterai:viewallattempts whom group mode lets see that learner; anyone else sees
  * "Real attempt". While scoring runs on Moodle core AI the forms that call the AI, and Apply, are
  * left out; Remove and deleting a sample stay. calibration_actions checks the same rules again on POST.
  *
- * A mark counts as the viewer having scored a sample only when it has a level for a calibratable
- * criterion (has_level()), so an empty save unlocks nothing. A real attempt's transcript and mark
+ * A level counts only when calibration_samples::valid_levels() keeps it (a whole number from 1 to the
+ * criterion's maximum, for a criterion eligible now), the same rule the comparison uses, so an empty
+ * or stale save unlocks nothing. A real attempt's transcript and mark
  * screen need the same right as its learner's name (may_see_attempt()). While the viewer has samples
  * left to score, the comparison and the Apply form are replaced by a note and a "Show it anyway"
  * link, because the comparison's numbers can reveal the AI's levels on single samples.
@@ -47,6 +49,9 @@ use mod_presenterai\local\rubric_manager;
 final class calibrate_page implements \renderable, \templatable {
     /** @var string The id of the mark screen's root, which mod_presenterai/grading is given for the player. */
     public const MARK_ROOT_ID = 'mod-presenterai-calmark';
+
+    /** @var int The most attempts the "Add real attempts" list shows, newest first. */
+    public const PICKER_LIMIT = 100;
 
     /** @var \stdClass The presenterai row. */
     private \stdClass $instance;
@@ -113,6 +118,14 @@ final class calibrate_page implements \renderable, \templatable {
         $canrescore = $available && $canuseai;
         $report = calibration_report::build($this->instance, $this->context);
         [$samples, $left] = $this->samples();
+        $rescorable = $canrescore ? calibration_samples::rescorable($this->instance, $this->context) : [];
+        $failed = 0;
+        foreach (calibration_samples::list((int) $this->instance->id) as $sample) {
+            if (in_array((int) $sample->id, $rescorable, true) && $sample->aistatus === calibration_samples::STATUS_FAILED) {
+                $failed++;
+            }
+        }
+        $offerrescore = !empty($rescorable);
 
         return [
             'cmid' => (int) $this->cm->id,
@@ -120,13 +133,16 @@ final class calibrate_page implements \renderable, \templatable {
             'sesskey' => sesskey(),
             'available' => $available,
             'groupselector' => $this->groupselector,
-            'status' => $this->status($canrescore),
+            'status' => $this->status($offerrescore),
             'pending' => (int) $report['pending'],
             'haspending' => $report['pending'] > 0,
             'pendingtext' => calibration_samples::counted('calibration_pending', (int) $report['pending']),
             'hasstale' => $report['stale'] > 0,
             'staletext' => calibration_samples::counted('calibration_stale', (int) $report['stale']),
-            'canrescore' => $canrescore,
+            'hasfailed' => $failed > 0,
+            'failedtext' => calibration_samples::counted('calibration_rescorefailed', $failed),
+            'canrescore' => $offerrescore,
+            'hasrescore' => $report['stale'] > 0 || $offerrescore,
             'hassamples' => !empty($samples),
             'samples' => $samples,
             'cangenerate' => $available && $canuseai,
@@ -137,8 +153,9 @@ final class calibrate_page implements \renderable, \templatable {
     }
 
     /**
-     * A sample the viewer may mark: this activity's, with text to read, not still being written or failed,
-     * and for a real attempt, one whose learner the viewer may see (may_see_attempt()).
+     * A sample the viewer may mark: this activity's, with text to read, not still being written, and for a
+     * real attempt, one whose learner the viewer may see (may_see_attempt()). A failed sample with text is
+     * markable, so raters' saved scores aren't stranded while it waits to be scored again.
      *
      * @param \stdClass $instance The presenterai row.
      * @param \context_module $ctx The activity's context.
@@ -151,7 +168,7 @@ final class calibrate_page implements \renderable, \templatable {
         global $DB;
 
         $sample = $DB->get_record('presenterai_calsample', ['id' => $sampleid, 'presenteraiid' => (int) $instance->id]);
-        $markable = [calibration_samples::STATUS_PENDING, calibration_samples::STATUS_SCORED];
+        $markable = [calibration_samples::STATUS_PENDING, calibration_samples::STATUS_SCORED, calibration_samples::STATUS_FAILED];
         if (!$sample || !in_array($sample->aistatus, $markable, true) || trim(calibration_samples::transcript($sample)) === '') {
             throw new \moodle_exception('calibration_samplenotfound', 'mod_presenterai');
         }
@@ -178,23 +195,6 @@ final class calibrate_page implements \renderable, \templatable {
         return (int) $rec->presenteraiid === (int) $instance->id
             && has_capability('mod/presenterai:viewallattempts', $ctx, $userid)
             && access::may_view($rec, $ctx, $userid);
-    }
-
-    /**
-     * Whether a mark scores at least one criterion that can be calibrated now. A mark without one
-     * doesn't count as having scored the sample, so it unlocks nothing.
-     *
-     * @param \stdClass $mark A mark row from calibration_samples::marks(), with 'levels'.
-     * @param array $eligible normalised name => eligible criterion.
-     * @return bool
-     */
-    public static function has_level(\stdClass $mark, array $eligible): bool {
-        foreach ($mark->levels as $key => $level) {
-            if (isset($eligible[(string) $key]) && is_numeric($level)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /**
@@ -253,17 +253,17 @@ final class calibrate_page implements \renderable, \templatable {
     /**
      * The status box: the active calibration, or why it stopped applying, or that there is none.
      *
-     * @param bool $canrescore Whether the viewer may score the samples again now.
+     * @param bool $offerrescore Whether "Score the samples again" is offered to the viewer now.
      * @return array
      */
-    private function status(bool $canrescore): array {
+    private function status(bool $offerrescore): array {
         global $DB;
 
         $state = calibration::state($this->instance, $this->context);
         $row = $state['row'];
         if ($row === null) {
             return ['hasrow' => false, 'applies' => false, 'stopped' => false, 'reason' => '', 'offerrescore' => false,
-                'canremove' => false, 'summary' => '', 'tables' => []];
+                'audiostopped' => false, 'audiotext' => '', 'summary' => '', 'tables' => []];
         }
         $reason = '';
         if (!$state['applies']) {
@@ -284,8 +284,10 @@ final class calibrate_page implements \renderable, \templatable {
             'applies' => (bool) $state['applies'],
             'stopped' => !$state['applies'],
             'reason' => $reason,
-            'offerrescore' => $state['reason'] === calibration::REASON_MODEL && $canrescore,
-            'canremove' => true,
+            'offerrescore' => in_array($state['reason'], [calibration::REASON_MODEL, calibration::REASON_RUBRIC], true)
+                && $offerrescore,
+            'audiostopped' => !empty($state['audiostopped']),
+            'audiotext' => !empty($state['audiostopped']) ? get_string('calibration_reason_audio', 'mod_presenterai') : '',
             'summary' => $summary,
             'tables' => $tables,
         ];
@@ -294,8 +296,8 @@ final class calibrate_page implements \renderable, \templatable {
     /**
      * The samples table's rows, and how many samples the viewer has left to score.
      *
-     * A sample is left to score when it's usable, scored by the current model, one the viewer may
-     * score, and the viewer has no mark on it with an eligible level.
+     * A sample is left to score when it's usable, scored under the current rubric and model, one the
+     * viewer may score, and the viewer has no mark on it with a level that counts.
      *
      * @return array [array[] rows, int left].
      */
@@ -323,6 +325,7 @@ final class calibrate_page implements \renderable, \templatable {
         $base = new \moodle_url('/mod/presenterai/calibrate.php', ['id' => (int) $this->cm->id]);
         $eligible = $this->eligible();
         $model = calibration::current_model();
+        $hash = calibration::rubric_hash($eligible, $this->instance);
 
         $rows = [];
         $number = 0;
@@ -332,12 +335,13 @@ final class calibrate_page implements \renderable, \templatable {
             $mine = null;
             $raters = 0;
             foreach ($marks[(int) $sample->id] ?? [] as $mark) {
-                if (!self::has_level($mark, $eligible)) {
+                $levels = calibration_samples::valid_levels($mark->levels, $eligible);
+                if ($levels === []) {
                     continue;
                 }
                 $raters++;
                 if ((int) $mark->userid === $this->userid) {
-                    $mine = $mark;
+                    $mine = $levels;
                 }
             }
             $rec = $recs[(int) $sample->recordingid] ?? null;
@@ -350,15 +354,15 @@ final class calibrate_page implements \renderable, \templatable {
                 $learner = $mayscore ? $this->attempt_label($rec, $user) : '';
             }
             $readable = $sample->usable
-                && in_array($sample->aistatus, [calibration_samples::STATUS_PENDING, calibration_samples::STATUS_SCORED], true)
+                && $sample->aistatus !== calibration_samples::STATUS_GENERATING
                 && ($sample->kind === calibration_samples::KIND_ATTEMPT || trim((string) $sample->transcript) !== '');
             $canmark = $readable && $mayscore;
-            $current = (string) $sample->airoute === $model['route'] && (string) $sample->aimodel === $model['model'];
-            if ($canmark && $mine === null && $sample->aistatus === calibration_samples::STATUS_SCORED && $current) {
+            $scored = $sample->aistatus === calibration_samples::STATUS_SCORED;
+            if ($canmark && $mine === null && $scored && calibration_samples::is_current($sample, $model, $hash)) {
                 $left++;
             }
-            $showai = $mine !== null && $sample->aistatus === calibration_samples::STATUS_SCORED;
-            $ailevels = $showai ? $this->ai_levels((string) $sample->aiscores) : [];
+            $showai = $mine !== null && $scored;
+            $ailevels = $showai ? $this->ai_levels((string) $sample->aiscores, $mine) : [];
             $rows[] = [
                 'id' => (int) $sample->id,
                 'number' => $number,
@@ -379,7 +383,6 @@ final class calibrate_page implements \renderable, \templatable {
                 'raters' => $raters,
                 'showai' => $showai && !empty($ailevels),
                 'ailevels' => $ailevels,
-                'candelete' => true,
                 'deletearia' => get_string('calibration_delete_aria', 'mod_presenterai', $label),
             ];
         }
@@ -408,15 +411,26 @@ final class calibrate_page implements \renderable, \templatable {
     /**
      * The "Add real attempts" form's context.
      *
+     * At most PICKER_LIMIT attempts are listed, the newest, with a note when there are more.
+     *
      * @param bool $mayuseai Whether calibration is available and the viewer may use the AI.
-     * @return array ['canadd' => bool, 'hasattempts' => bool, 'list' => array[]].
+     * @return array ['canadd' => bool, 'hasattempts' => bool, 'list' => array[], 'capped' => bool, 'cappedtext' => string].
      */
     private function attempts(bool $mayuseai): array {
         $canadd = $mayuseai && has_capability('mod/presenterai:viewallattempts', $this->context, $this->userid);
         if (!$canadd) {
-            return ['canadd' => false, 'hasattempts' => false, 'list' => []];
+            return ['canadd' => false, 'hasattempts' => false, 'list' => [], 'capped' => false, 'cappedtext' => ''];
         }
-        $recs = calibration_samples::pickable_attempts($this->instance, $this->cm, $this->context, $this->userid, $this->groupid);
+        $recs = calibration_samples::pickable_attempts(
+            $this->instance,
+            $this->cm,
+            $this->context,
+            $this->userid,
+            $this->groupid,
+            self::PICKER_LIMIT + 1
+        );
+        $capped = count($recs) > self::PICKER_LIMIT;
+        $recs = array_slice($recs, 0, self::PICKER_LIMIT, true);
         $users = $this->users(array_map(fn(\stdClass $rec): int => (int) $rec->userid, $recs));
         $list = [];
         foreach ($recs as $rec) {
@@ -429,7 +443,13 @@ final class calibrate_page implements \renderable, \templatable {
                 'label' => $this->attempt_label($rec, $users[(int) $rec->userid]),
             ];
         }
-        return ['canadd' => true, 'hasattempts' => !empty($list), 'list' => $list];
+        return [
+            'canadd' => true,
+            'hasattempts' => !empty($list),
+            'list' => $list,
+            'capped' => $capped,
+            'cappedtext' => $capped ? get_string('calibration_attemptscapped', 'mod_presenterai', self::PICKER_LIMIT) : '',
+        ];
     }
 
     /**
@@ -523,10 +543,14 @@ final class calibrate_page implements \renderable, \templatable {
     /**
      * A sample's AI levels for the eligible criteria the AI assessed, in the order the AI listed them.
      *
+     * A level is given only for a criterion the viewer has a level that counts for on this sample; any
+     * other criterion is listed as hidden, with no level in the context at all.
+     *
      * @param string $json The stored aiscores.
-     * @return array[] A list of ['name' => string, 'level' => int].
+     * @param int[] $mine The viewer's levels that count on this sample, normalised name => level.
+     * @return array[] A list of ['name' => string, 'hidden' => bool], with 'level' => int when not hidden.
      */
-    private function ai_levels(string $json): array {
+    private function ai_levels(string $json, array $mine): array {
         $decoded = json_decode($json, true);
         if (!is_array($decoded)) {
             return [];
@@ -541,7 +565,11 @@ final class calibrate_page implements \renderable, \templatable {
             if (!isset($eligible[$key]) || !is_numeric($entry['score'] ?? null)) {
                 continue;
             }
-            $out[] = ['name' => $this->criterion_name($key), 'level' => (int) $entry['score']];
+            if (!isset($mine[$key])) {
+                $out[] = ['name' => $this->criterion_name($key), 'hidden' => true];
+                continue;
+            }
+            $out[] = ['name' => $this->criterion_name($key), 'hidden' => false, 'level' => (int) $entry['score']];
         }
         return $out;
     }

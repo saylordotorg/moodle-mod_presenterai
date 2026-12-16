@@ -20,8 +20,10 @@
     The "Calibrate scoring" page on calibrate.php: an explanation, the status
     of the activity's calibration, the samples, the forms that add samples,
     and the comparison with its Apply form. Every action is a plain POST form
-    carrying the sesskey; there is no JavaScript. A sample's AI levels are in
-    the context only once the viewer has saved their own scores for it.
+    carrying the sesskey; there is no JavaScript. The AI's level for a
+    criterion on a sample is in the context only once the viewer has saved
+    their own level for that criterion on that sample; other criteria carry
+    no level, only 'hidden'.
 
     Context variables required for this template:
     * cmid - The course module id.
@@ -29,15 +31,18 @@
     * sesskey - The session key.
     * available - False while scoring runs on Moodle core AI.
     * groupselector - The rendered group selector (HTML), or ''.
-    * status - hasrow, applies, stopped, reason, offerrescore, canremove, summary, tables (name, changes).
+    * status - hasrow, applies, stopped, reason, offerrescore, audiostopped, audiotext, summary,
+      tables (name, changes).
     * haspending, pendingtext - Samples still being written or scored.
-    * hasstale, staletext - Samples scored by an earlier model and left out.
+    * hasrescore - Whether the box about stale and failed samples shows.
+    * hasstale, staletext - Samples scored before the rubric, the scoring settings or the model changed.
+    * hasfailed, failedtext - Failed samples that can be scored again.
     * canrescore - Whether "Score the samples again" is offered.
     * hassamples, samples - Rows: id, number, label ("Sample N"), learner (the learner and date, or ''),
       kind, length, status, canmark, cantscore, markurl, marklabel, markaria, raters, showai,
-      ailevels (name, level), candelete, deletearia.
+      ailevels (name, hidden, and level when not hidden), deletearia.
     * cangenerate, generate - Whether the generate form shows; its default and max.
-    * attempts - canadd, hasattempts, list (id, inputid, label).
+    * attempts - canadd, hasattempts, list (id, inputid, label), capped, cappedtext.
     * comparison - hidden, hiddentext, showurl (the note and link shown instead while the viewer has
       samples left to score), hascriteria, canapply, samples, criteria (name, n, gap, exact,
       raterlevels, offered, changes, before, after, warnings, token, inputid, applyaria).
@@ -51,14 +56,17 @@
         "groupselector": "",
         "status": {
             "hasrow": true, "applies": true, "stopped": false, "reason": "", "offerrescore": false,
-            "canremove": true, "summary": "Applied by Grace Hopper on 16/12/26, 10:00.",
+            "audiostopped": false, "audiotext": "", "summary": "Applied by Grace Hopper on 16/12/26, 10:00.",
             "tables": [{"name": "Introduction", "changes": ["AI 5 becomes 4"]}]
         },
         "haspending": true,
         "pendingtext": "2 samples are still being written or scored; reload this page in a minute.",
+        "hasrescore": false,
         "hasstale": false,
         "staletext": "",
-        "canrescore": true,
+        "hasfailed": false,
+        "failedtext": "",
+        "canrescore": false,
         "hassamples": true,
         "samples": [
             {
@@ -66,8 +74,9 @@
                 "length": "412 words", "status": "Scored", "canmark": true, "cantscore": false,
                 "markurl": "https://example.com/mod/presenterai/calibrate.php?id=12&action=mark&sampleid=3",
                 "marklabel": "Edit", "markaria": "Edit your scores for Sample 1", "raters": 1,
-                "showai": true, "ailevels": [{"name": "Introduction", "level": 5}],
-                "candelete": true, "deletearia": "Delete Sample 1"
+                "showai": true, "ailevels": [{"name": "Introduction", "hidden": false, "level": 5},
+                    {"name": "Delivery", "hidden": true}],
+                "deletearia": "Delete Sample 1"
             },
             {
                 "id": 4, "number": 2, "label": "Sample 2", "learner": "Ada Lovelace, attempt 1, 10/12/26, 14:00",
@@ -76,13 +85,13 @@
                 "markurl": "https://example.com/mod/presenterai/calibrate.php?id=12&action=mark&sampleid=4",
                 "marklabel": "Score", "markaria": "Score Sample 2", "raters": 0,
                 "showai": false, "ailevels": [],
-                "candelete": true, "deletearia": "Delete Sample 2"
+                "deletearia": "Delete Sample 2"
             }
         ],
         "cangenerate": true,
         "generate": {"default": 8, "max": 20},
         "attempts": {
-            "canadd": true, "hasattempts": true,
+            "canadd": true, "hasattempts": true, "capped": false, "cappedtext": "",
             "list": [{"id": 7, "inputid": "mod-presenterai-calattempt-7", "label": "Ada Lovelace, attempt 1, 10/12/26, 14:00"}]
         },
         "comparison": {
@@ -92,7 +101,7 @@
                 {
                     "name": "Introduction", "n": 12, "gap": "0.92", "exact": "1 of 12",
                     "raterlevels": "1: 0, 2: 0, 3: 1, 4: 10, 5: 1", "offered": true, "changes": ["AI 5 becomes 4"],
-                    "before": "0.92", "after": "0.17", "warnings": ["You gave the top level (5) to fewer than 2 samples."],
+                    "before": "0.92", "after": "0.17", "warnings": ["The raters gave the top level (5) to fewer than 2 samples."],
                     "token": "0a1b2c", "inputid": "mod-presenterai-calapply-0",
                     "applyaria": "Apply the adjustment for Introduction"
                 }
@@ -120,6 +129,9 @@
             {{#status.stopped}}
             <p class="alert alert-warning">{{status.reason}}</p>
             {{/status.stopped}}
+            {{#status.audiostopped}}
+            <p class="alert alert-warning">{{status.audiotext}}</p>
+            {{/status.audiostopped}}
             <ul>
                 {{#status.tables}}
                 <li>{{name}}: {{#changes}}{{.}}. {{/changes}}</li>
@@ -134,14 +146,12 @@
                     <button type="submit" class="btn btn-secondary">{{#str}}calibration_rescore, mod_presenterai{{/str}}</button>
                 </form>
                 {{/status.offerrescore}}
-                {{#status.canremove}}
                 <form method="post" action="{{actionurl}}" class="mb-2">
                     <input type="hidden" name="id" value="{{cmid}}">
                     <input type="hidden" name="sesskey" value="{{sesskey}}">
                     <input type="hidden" name="action" value="remove">
                     <button type="submit" class="btn btn-danger">{{#str}}calibration_remove, mod_presenterai{{/str}}</button>
                 </form>
-                {{/status.canremove}}
             </div>
             {{/status.hasrow}}
             {{^status.hasrow}}
@@ -189,7 +199,7 @@
                     {{#str}}calibration_aiscores, mod_presenterai{{/str}}
                     <ul class="list-unstyled mb-0">
                         {{#ailevels}}
-                        <li>{{name}}: {{level}}</li>
+                        <li>{{name}}: {{^hidden}}{{level}}{{/hidden}}{{#hidden}}<span class="text-muted">{{#str}}calibration_aihidden_criterion, mod_presenterai{{/str}}</span>{{/hidden}}</li>
                         {{/ailevels}}
                     </ul>
                     {{/showai}}
@@ -199,7 +209,6 @@
                 </td>
                 <td>{{raters}}</td>
                 <td>
-                    {{#candelete}}
                     <form method="post" action="{{actionurl}}">
                         <input type="hidden" name="id" value="{{cmid}}">
                         <input type="hidden" name="sesskey" value="{{sesskey}}">
@@ -207,7 +216,6 @@
                         <input type="hidden" name="sampleid" value="{{id}}">
                         <button type="submit" class="btn btn-link p-0" aria-label="{{deletearia}}">{{#str}}calibration_delete, mod_presenterai{{/str}}</button>
                     </form>
-                    {{/candelete}}
                 </td>
             </tr>
             {{/samples}}
@@ -244,6 +252,9 @@
             <input type="hidden" name="id" value="{{cmid}}">
             <input type="hidden" name="sesskey" value="{{sesskey}}">
             <input type="hidden" name="action" value="addattempts">
+            {{#attempts.capped}}
+            <p>{{attempts.cappedtext}}</p>
+            {{/attempts.capped}}
             <fieldset class="mb-3">
                 <legend class="h6">{{#str}}calibration_attemptsadd, mod_presenterai{{/str}}</legend>
                 {{#attempts.list}}
@@ -263,9 +274,10 @@
     {{/attempts.canadd}}
 
     <h3>{{#str}}calibration_comparison, mod_presenterai{{/str}}</h3>
-    {{#hasstale}}
+    {{#hasrescore}}
     <div class="alert alert-info d-flex flex-wrap align-items-center" role="status">
-        <span class="mr-2 me-2">{{staletext}}</span>
+        {{#hasstale}}<span class="mr-2 me-2">{{staletext}}</span>{{/hasstale}}
+        {{#hasfailed}}<span class="mr-2 me-2">{{failedtext}}</span>{{/hasfailed}}
         {{#canrescore}}
         <form method="post" action="{{actionurl}}">
             <input type="hidden" name="id" value="{{cmid}}">
@@ -275,7 +287,7 @@
         </form>
         {{/canrescore}}
     </div>
-    {{/hasstale}}
+    {{/hasrescore}}
     {{#comparison.hidden}}
     <p>{{comparison.hiddentext}}</p>
     <p><a href="{{comparison.showurl}}">{{#str}}calibration_showcomparison, mod_presenterai{{/str}}</a></p>
@@ -341,6 +353,7 @@
         </table>
         {{#comparison.canapply}}
         <p>{{#str}}calibration_apply_intro, mod_presenterai{{/str}}</p>
+        <p>{{#str}}calibration_apply_replaces, mod_presenterai{{/str}}</p>
         <button type="submit" class="btn btn-primary">{{#str}}calibration_apply, mod_presenterai{{/str}}</button>
     </form>
         {{/comparison.canapply}}

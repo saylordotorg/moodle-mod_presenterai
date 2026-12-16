@@ -40,6 +40,7 @@
     * graded - Whether the activity has a grade.
     * groupselector - The group menu, HTML, or empty.
     * hasrows - Whether there are any learners to show.
+    * hasadjusted - Whether any row's AI percentage carries the "(adjusted)" marker, which shows the legend.
     * rows - List of rows: userid, fullname, hasattempt, status, attempts,
       latestattempt, length, aipct, aiadjusted, adjustedmarker, adjustedhelp, teacherpct,
       finalpct, spend, gradeurl and attemptlinks (label, url, aria, inreview).
@@ -53,6 +54,7 @@
         "heldtext": "1 attempt is awaiting your review.",
         "releaseallurl": "https://example.com/mod/presenterai/report.php?id=12&action=releaseall",
         "hasrows": true,
+        "hasadjusted": false,
         "rows": [
             {
                 "userid": 5,
@@ -149,5 +151,8 @@
             </tbody>
         </table>
     </div>
+    {{#hasadjusted}}
+    <p class="small text-muted mod-presenterai-report-legend">{{#str}}calibration_adjusted_legend, mod_presenterai{{/str}}</p>
+    {{/hasadjusted}}
     {{/hasrows}}
 </div>

@@ -33,7 +33,9 @@ use mod_presenterai\output\calibrate_page;
  * call the AI, and Apply, are refused while scoring runs on Moodle core AI; delete_sample and remove
  * are not, so a calibration and a stuck sample can always be taken away.
  *
- * Each returns [message, notification type] for the redirect back to the page.
+ * Each returns [message, notification type] for the redirect back to the page, except that deleting a
+ * sample some rater has scored first returns [question, CONFIRM]: calibrate.php then shows the standard
+ * confirmation page, whose continue button posts the same action again with confirm=1 and the sesskey.
  *
  * @package    mod_presenterai
  * @copyright  2026 Saylor Academy
@@ -42,6 +44,9 @@ use mod_presenterai\output\calibrate_page;
 final class calibration_actions {
     /** @var string[] The actions run() accepts, each a POST. */
     public const ACTIONS = ['generate', 'addattempts', 'deletesample', 'rescore', 'apply', 'remove'];
+
+    /** @var string The type delete_sample() returns instead of a notification type when it needs confirming. */
+    public const CONFIRM = 'confirm';
 
     /**
      * Run one action from a POST, with the sesskey, reading its own parameters.
@@ -75,7 +80,14 @@ final class calibration_actions {
                 $ids = optional_param_array('recordingids', [], PARAM_INT);
                 return self::add_attempts($instance, $cm, $ctx, $userid, $ids, $groupid);
             case 'deletesample':
-                return self::delete_sample($instance, $cm, $ctx, $userid, required_param('sampleid', PARAM_INT));
+                return self::delete_sample(
+                    $instance,
+                    $cm,
+                    $ctx,
+                    $userid,
+                    required_param('sampleid', PARAM_INT),
+                    optional_param('confirm', false, PARAM_BOOL)
+                );
             case 'rescore':
                 return self::rescore($instance, $cm, $ctx, $userid);
             case 'apply':
@@ -163,9 +175,14 @@ final class calibration_actions {
         if (!calibration::available()) {
             return self::unavailable();
         }
-        $allowed = calibration_samples::pickable_attempts($instance, $cm, $ctx, $userid, $groupid);
+        $recordingids = array_values(array_unique(array_filter(array_map('intval', $recordingids))));
+        if (empty($recordingids)) {
+            return [get_string('calibration_attemptsnone', 'mod_presenterai'), notification::NOTIFY_INFO];
+        }
+        // The same rule as the list, for exactly the ids posted, so an attempt past the list's cap is still allowed.
+        $allowed = calibration_samples::pickable_attempts($instance, $cm, $ctx, $userid, $groupid, 0, $recordingids);
         $added = 0;
-        foreach (array_unique(array_map('intval', $recordingids)) as $recordingid) {
+        foreach ($recordingids as $recordingid) {
             if (!isset($allowed[$recordingid])) {
                 continue;
             }
@@ -186,21 +203,36 @@ final class calibration_actions {
     /**
      * Delete one of this activity's samples and its marks.
      *
+     * A sample that any rater has scored (calibration_samples::valid_levels()) is deleted only when confirmed;
+     * unconfirmed, nothing changes and the question comes back with the type CONFIRM.
+     *
      * @param \stdClass $instance The presenterai row.
      * @param \cm_info $cm The course module.
      * @param \context_module $ctx The activity's context.
      * @param int $userid The user acting.
      * @param int $sampleid The sample.
-     * @return array [string message, string notification type].
+     * @param bool $confirmed Whether the user confirmed deleting raters' scores.
+     * @return array [string message, string notification type or CONFIRM].
      */
     public static function delete_sample(
         \stdClass $instance,
         \cm_info $cm,
         \context_module $ctx,
         int $userid,
-        int $sampleid
+        int $sampleid,
+        bool $confirmed = false
     ): array {
+        global $DB;
+
         require_capability('mod/presenterai:calibrate', $ctx, $userid);
+        $ours = $DB->record_exists('presenterai_calsample', ['id' => $sampleid, 'presenteraiid' => (int) $instance->id]);
+        if (!$confirmed && $ours) {
+            $eligible = calibration::eligible(rubric_manager::resolve($instance, $ctx)['criteria'], $instance);
+            $raters = calibration_samples::rater_count($sampleid, $eligible);
+            if ($raters > 0) {
+                return [calibration_samples::counted('calibration_deleteconfirm', $raters), self::CONFIRM];
+            }
+        }
         try {
             calibration_samples::delete((int) $instance->id, $sampleid);
         } catch (\invalid_parameter_exception $e) {
@@ -210,7 +242,7 @@ final class calibration_actions {
     }
 
     /**
-     * Score every usable sample again with the current model.
+     * Score the stale and failed samples again with the current rubric and model, as this user.
      *
      * @param \stdClass $instance The presenterai row.
      * @param \cm_info $cm The course module.
@@ -224,7 +256,7 @@ final class calibration_actions {
         if (!calibration::available()) {
             return self::unavailable();
         }
-        $count = calibration_samples::rescore_all((int) $instance->id);
+        $count = calibration_samples::rescore_all((int) $instance->id, $userid);
         return [calibration_samples::counted('calibration_rescorequeued', $count), notification::NOTIFY_SUCCESS];
     }
 

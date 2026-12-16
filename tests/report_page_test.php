@@ -206,11 +206,24 @@ final class report_page_test extends \advanced_testcase {
         $this->assertSame($marker, $alan['adjustedmarker']);
         $this->assertSame($help, $alan['adjustedhelp']);
 
-        // Rendered: one marker, for the adjusted row only, with its hidden explanation.
+        // Rendered: one marker, for the adjusted row only, with its hidden explanation, and the legend under
+        // the table, which also starts with the marker.
         $data = $this->export((int) $this->teacher->id);
+        $this->assertTrue($data['hasadjusted']);
         $html = $PAGE->get_renderer('core')->render_from_template('mod_presenterai/report', $data);
-        $this->assertSame(1, substr_count($html, $marker));
+        $legend = get_string('calibration_adjusted_legend', 'mod_presenterai');
+        $this->assertStringStartsWith($marker, $legend);
+        $this->assertSame(2, substr_count($html, $marker));
+        $this->assertSame(1, substr_count($html, $legend));
         $this->assertStringContainsString('<span class="accesshide">' . $help . '</span>', $html);
+
+        // No adjusted row, no legend.
+        $DB->set_field('presenterai_score', 'scores', '[]', ['id' => $id]);
+        $data = $this->export((int) $this->teacher->id);
+        $this->assertFalse($data['hasadjusted']);
+        $html = $PAGE->get_renderer('core')->render_from_template('mod_presenterai/report', $data);
+        $this->assertStringNotContainsString($legend, $html);
+        $this->assertStringNotContainsString($marker, $html);
     }
 
     /**

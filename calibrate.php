@@ -20,9 +20,11 @@
  * The page needs mod/presenterai:calibrate. Every state-changing action (generate, addattempts,
  * deletesample, rescore, apply, remove) goes through calibration_actions::run(), which refuses
  * anything but a POST with the sesskey and checks each action's own capabilities, then the page
- * redirects back with a notice. action=mark shows one sample's marking form on a GET; the form
- * carries its own sesskey when it's saved. Blind marking: neither screen shows the AI's scores for
- * a sample until the viewer has saved their own (calibrate_page).
+ * redirects back with a notice. Deleting a sample that raters have scored first shows the standard
+ * confirmation page; only its continue button (another POST, with confirm=1) deletes. action=mark
+ * shows one sample's marking form on a GET; the form carries its own sesskey when it's saved.
+ * Blind marking: neither screen shows the AI's scores for a sample until the viewer has saved
+ * their own (calibrate_page).
  *
  * @package    mod_presenterai
  * @copyright  2026 Saylor Academy
@@ -63,6 +65,20 @@ $groupid = (int) groups_get_activity_group($cm, true);
 
 if (in_array($action, calibration_actions::ACTIONS, true)) {
     [$message, $type] = calibration_actions::run($action, $instance, $cm, $context, (int) $USER->id, $groupid);
+    if ($type === calibration_actions::CONFIRM) {
+        // Deleting a sample raters have scored: ask first, with a plain POST form that carries the sesskey.
+        $continue = new single_button(new moodle_url($baseurl, [
+            'action' => 'deletesample',
+            'sampleid' => required_param('sampleid', PARAM_INT),
+            'confirm' => 1,
+            'sesskey' => sesskey(),
+        ]), get_string('calibration_delete', 'mod_presenterai'), 'post', single_button::BUTTON_DANGER);
+        echo $OUTPUT->header();
+        echo $OUTPUT->heading($title);
+        echo $OUTPUT->confirm($message, $continue, $baseurl);
+        echo $OUTPUT->footer();
+        exit;
+    }
     redirect($baseurl, $message, null, $type);
 }
 
@@ -83,7 +99,7 @@ if ($action === 'mark') {
     $mine = calibration_samples::marks([(int) $sample->id])[(int) $sample->id] ?? [];
     foreach ($mine as $mark) {
         if ((int) $mark->userid === (int) $USER->id) {
-            $form->set_mark($mark->levels, (string) ($mark->comment ?? ''));
+            $form->set_mark($mark->levels, (string) ($mark->ratercomment ?? ''));
         }
     }
 

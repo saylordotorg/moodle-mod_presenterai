@@ -22,6 +22,7 @@ use mod_presenterai\local\ai\route_resolver;
 use mod_presenterai\local\calibration;
 use mod_presenterai\local\calibration_actions;
 use mod_presenterai\local\calibration_samples;
+use mod_presenterai\local\rubric_manager;
 use mod_presenterai\output\calibrate_page;
 
 defined('MOODLE_INTERNAL') || die();
@@ -239,6 +240,7 @@ final class calibrate_page_test extends \advanced_testcase {
     private function sample(int $intro, int $delivery, array $fields = []): int {
         global $DB;
         $model = calibration::current_model();
+        $eligible = calibration::eligible(rubric_manager::resolve($this->instance, $this->ctx)['criteria'], $this->instance);
         return (int) $DB->insert_record('presenterai_calsample', (object) ($fields + [
             'presenteraiid' => $this->instance->id,
             'kind' => calibration_samples::KIND_GENERATED,
@@ -248,6 +250,7 @@ final class calibrate_page_test extends \advanced_testcase {
             'aistatus' => calibration_samples::STATUS_SCORED,
             'airoute' => $model['route'],
             'aimodel' => $model['model'],
+            'rubrichash' => calibration::rubric_hash($eligible, $this->instance),
             'createdby' => $this->teacher->id,
             'timecreated' => time(),
         ]));
@@ -325,7 +328,8 @@ final class calibrate_page_test extends \advanced_testcase {
     }
 
     /**
-     * The AI's levels stay out of the page until the viewer has saved their own marks for that sample.
+     * The AI's level for a criterion stays out of the page until the viewer has saved their own level for
+     * that criterion on that sample: in the context and in the HTML.
      *
      * @return void
      */
@@ -348,10 +352,34 @@ final class calibrate_page_test extends \advanced_testcase {
         $row = self::row($context, $id);
         $this->assertTrue($row['showai']);
         $this->assertSame(
-            [['name' => 'Introduction', 'level' => 5], ['name' => 'Delivery', 'level' => 2]],
+            [['name' => 'Introduction', 'hidden' => false, 'level' => 5], ['name' => 'Delivery', 'hidden' => true]],
             $row['ailevels']
         );
         $this->assertStringNotContainsString('AIFEEDBACKMARKER', json_encode($context));
+        $this->assertStringNotContainsString('"level":2', json_encode($row));
+        $html = $PAGE->get_renderer('core')->render_from_template('mod_presenterai/calibrate', $context);
+        $this->assertStringContainsString('Introduction: 5', $html);
+        $this->assertStringNotContainsString('Delivery: 2', $html);
+        $this->assertStringContainsString(
+            'Delivery: <span class="text-muted">' . get_string('calibration_aihidden_criterion', 'mod_presenterai'),
+            $html
+        );
+
+        // Scoring the second criterion shows its level too.
+        calibration_samples::save_mark(
+            (int) $this->instance->id,
+            $id,
+            (int) $this->teacher->id,
+            ['introduction' => 4, 'delivery' => 3],
+            ''
+        );
+        $context = $this->export();
+        $this->assertSame(
+            [['name' => 'Introduction', 'hidden' => false, 'level' => 5], ['name' => 'Delivery', 'hidden' => false, 'level' => 2]],
+            self::row($context, $id)['ailevels']
+        );
+        $html = $PAGE->get_renderer('core')->render_from_template('mod_presenterai/calibrate', $context);
+        $this->assertStringContainsString('Delivery: 2', $html);
 
         // Another teacher's mark doesn't open them for this viewer.
         $other = $this->getDataGenerator()->create_and_enrol($this->course, 'editingteacher');
@@ -438,7 +466,7 @@ final class calibrate_page_test extends \advanced_testcase {
         $this->assertFalse($status['applies']);
         $this->assertTrue($status['stopped']);
         $this->assertSame(get_string('calibration_reason_rubric', 'mod_presenterai'), $status['reason']);
-        $this->assertTrue($status['canremove']);
+        $this->assertArrayNotHasKey('canremove', $status);
         $this->assertFalse($status['offerrescore']);
     }
 
@@ -449,12 +477,81 @@ final class calibrate_page_test extends \advanced_testcase {
      */
     public function test_model_change_offers_rescore(): void {
         calibration::save($this->instance, $this->ctx, ['introduction' => [5 => 4]], [], (int) $this->teacher->id);
+        $this->sample(5, 3);
         route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, self::client('claude', 'another-model'));
 
-        $status = $this->export()['status'];
+        $context = $this->export();
+        $status = $context['status'];
         $this->assertTrue($status['stopped']);
         $this->assertSame(get_string('calibration_reason_model', 'mod_presenterai'), $status['reason']);
         $this->assertTrue($status['offerrescore']);
+        $this->assertTrue($context['canrescore']);
+    }
+
+    /**
+     * After a change to the rubric's wording, samples scored before it are stale: the page says so in both
+     * places and offers "Score the samples again" to a user who may use the AI.
+     *
+     * @return void
+     */
+    public function test_rubric_change_offers_rescore_and_says_why(): void {
+        global $PAGE;
+        calibration::save($this->instance, $this->ctx, ['introduction' => [5 => 4]], [], (int) $this->teacher->id);
+        $id = $this->sample(5, 3);
+        calibration_samples::save_mark((int) $this->instance->id, $id, (int) $this->teacher->id, ['introduction' => 4], '');
+        $this->use_rubric([
+            ['name' => 'Introduction', 'description' => 'Opens with a clear purpose.', 'max_score' => 5],
+            ['name' => 'Delivery', 'description' => 'd', 'max_score' => 5],
+        ]);
+
+        $context = $this->export();
+        $this->assertSame(get_string('calibration_reason_rubric', 'mod_presenterai'), $context['status']['reason']);
+        $this->assertTrue($context['status']['offerrescore']);
+        $this->assertTrue($context['hasstale']);
+        $this->assertSame(get_string('calibration_stale_one', 'mod_presenterai', 1), $context['staletext']);
+        $this->assertStringContainsString('the rubric, the scoring settings or the model changed', $context['staletext']);
+        $html = $PAGE->get_renderer('core')->render_from_template('mod_presenterai/calibrate', $context);
+        $this->assertStringContainsString('value="rescore"', $html);
+
+        $this->prohibit('mod/presenterai:useai');
+        $context = $this->export();
+        $this->assertFalse($context['canrescore']);
+        $this->assertFalse($context['status']['offerrescore']);
+    }
+
+    /**
+     * A failed sample with text can be scored again and marked; a written sample that failed before it had
+     * text can't be either, and offers no rescore.
+     *
+     * @return void
+     */
+    public function test_failed_samples_offer_rescore_and_stay_markable(): void {
+        global $DB;
+        $failed = $this->sample(1, 1, ['aistatus' => calibration_samples::STATUS_FAILED, 'aiscores' => null]);
+        $unwritten = (int) $DB->insert_record('presenterai_calsample', (object) [
+            'presenteraiid' => $this->instance->id,
+            'kind' => calibration_samples::KIND_GENERATED,
+            'durationseconds' => 0,
+            'aistatus' => calibration_samples::STATUS_FAILED,
+            'createdby' => $this->teacher->id,
+            'timecreated' => time(),
+        ]);
+
+        $context = $this->export();
+        $this->assertTrue($context['canrescore']);
+        $this->assertTrue($context['hasfailed']);
+        $this->assertSame(get_string('calibration_rescorefailed_one', 'mod_presenterai', 1), $context['failedtext']);
+        $this->assertTrue(self::row($context, $failed)['canmark']);
+        $this->assertFalse(self::row($context, $unwritten)['canmark']);
+        $this->assertSame(
+            $failed,
+            (int) calibrate_page::markable_sample($this->instance, $this->ctx, (int) $this->teacher->id, $failed)->id
+        );
+
+        $DB->delete_records('presenterai_calsample', ['id' => $failed]);
+        $context = $this->export();
+        $this->assertFalse($context['canrescore']);
+        $this->assertFalse($context['hasrescore']);
     }
 
     /**
@@ -476,7 +573,6 @@ final class calibrate_page_test extends \advanced_testcase {
         $this->assertFalse($context['comparison']['canapply']);
         $this->assertFalse($context['canrescore']);
         $this->assertFalse($context['status']['offerrescore']);
-        $this->assertTrue($context['status']['canremove']);
         $this->assertSame(get_string('calibration_reason_core', 'mod_presenterai'), $context['status']['reason']);
 
         $html = $PAGE->get_renderer('core')->render_from_template('mod_presenterai/calibrate', $context);
@@ -604,7 +700,7 @@ final class calibrate_page_test extends \advanced_testcase {
     public function test_mark_save_flow_and_foreign_sample_refused(): void {
         global $DB;
         $id = $this->sample(5, 3);
-        $form = $this->submitted_form($id, ['level_0' => '4', 'level_1' => '', 'comment' => 'Fine.']);
+        $form = $this->submitted_form($id, ['level_0' => '4', 'level_1' => '', 'ratercomment' => 'Fine.']);
         [$message, $type] = calibration_actions::save_mark(
             $this->instance,
             $this->cm,
@@ -617,7 +713,7 @@ final class calibrate_page_test extends \advanced_testcase {
         $this->assertSame(\core\output\notification::NOTIFY_SUCCESS, $type);
         $row = $DB->get_record('presenterai_calmark', ['sampleid' => $id, 'userid' => $this->teacher->id], '*', MUST_EXIST);
         $this->assertSame(['introduction' => 4], json_decode($row->scores, true));
-        $this->assertSame('Fine.', $row->comment);
+        $this->assertSame('Fine.', $row->ratercomment);
 
         $other = $this->getDataGenerator()->create_module('presenterai', ['course' => $this->course->id]);
         $theirs = $this->sample(5, 3, ['presenteraiid' => $other->id]);
@@ -723,12 +819,13 @@ final class calibrate_page_test extends \advanced_testcase {
     }
 
     /**
-     * Stuck and failed samples show their state, and every sample can be deleted.
+     * Stuck and failed samples show their state, a failed one with text can still be marked, and every
+     * sample can be deleted.
      *
      * @return void
      */
     public function test_stuck_and_failed_samples_show_status_and_delete(): void {
-        global $DB;
+        global $DB, $PAGE;
         $stuck = (int) $DB->insert_record('presenterai_calsample', (object) [
             'presenteraiid' => $this->instance->id,
             'kind' => calibration_samples::KIND_GENERATED,
@@ -741,13 +838,14 @@ final class calibrate_page_test extends \advanced_testcase {
 
         $context = $this->export();
         $row = self::row($context, $stuck);
-        $this->assertTrue($row['candelete']);
+        $this->assertArrayNotHasKey('candelete', $row);
         $this->assertFalse($row['canmark']);
         $this->assertStringContainsString(format_time(3600), $row['status']);
         $row = self::row($context, $failed);
-        $this->assertTrue($row['candelete']);
-        $this->assertFalse($row['canmark']);
+        $this->assertTrue($row['canmark']);
         $this->assertSame(get_string('calibration_status_failed', 'mod_presenterai'), $row['status']);
+        $html = $PAGE->get_renderer('core')->render_from_template('mod_presenterai/calibrate', $context);
+        $this->assertSame(2, substr_count($html, 'value="deletesample"'));
         $this->assertSame(1, $context['pending']);
         $this->assertSame(get_string('calibration_pending_one', 'mod_presenterai', 1), $context['pendingtext']);
     }
@@ -768,7 +866,7 @@ final class calibrate_page_test extends \advanced_testcase {
             'sampleid' => 9,
             'level_0' => '4',
             'level_1' => '',
-            'comment' => 'Strong start.',
+            'ratercomment' => 'Strong start.',
         ]);
         $form = new calibration_mark_form(null, [
             'criteria' => $criteria,
@@ -805,7 +903,8 @@ final class calibrate_page_test extends \advanced_testcase {
         $this->assertSame(['introduction'], array_keys($row->tables));
         $this->assertSame(4, $row->tables['introduction'][5]);
         $stats = json_decode($row->stats, true);
-        $this->assertSame(['introduction'], array_keys($stats));
+        $this->assertSame(['introduction', calibration::STATS_AUDIO], array_keys($stats));
+        $this->assertSame(['route' => '', 'model' => ''], $stats[calibration::STATS_AUDIO]);
         $this->assertSame(12, $stats['introduction']['n']);
         $this->assertEqualsWithDelta(1.0, $stats['introduction']['before'], 0.001);
         $this->assertEqualsWithDelta(0.0, $stats['introduction']['after'], 0.001);
@@ -995,13 +1094,152 @@ final class calibrate_page_test extends \advanced_testcase {
     }
 
     /**
+     * Deleting a sample a rater has scored asks first: the unconfirmed POST changes nothing and returns the
+     * question with the rater count; the confirmed POST deletes. An unscored sample goes at once.
+     *
+     * @return void
+     */
+    public function test_delete_sample_with_scores_asks_first(): void {
+        global $DB;
+        $scored = $this->sample(3, 3);
+        calibration_samples::save_mark((int) $this->instance->id, $scored, (int) $this->teacher->id, ['introduction' => 3], '');
+        $second = $this->getDataGenerator()->create_and_enrol($this->course, 'editingteacher');
+        calibration_samples::save_mark((int) $this->instance->id, $scored, (int) $second->id, ['delivery' => 2], '');
+        $unscored = $this->sample(3, 3);
+        // A mark with no level that counts doesn't make a sample scored.
+        calibration_samples::save_mark((int) $this->instance->id, $unscored, (int) $this->teacher->id, [], '');
+
+        self::post(['id' => $this->cm->id, 'action' => 'deletesample', 'sampleid' => $scored]);
+        [$message, $type] = calibration_actions::run(
+            'deletesample',
+            $this->instance,
+            $this->cm,
+            $this->ctx,
+            (int) $this->teacher->id,
+            0
+        );
+        $this->assertSame(calibration_actions::CONFIRM, $type);
+        $this->assertSame(get_string('calibration_deleteconfirm', 'mod_presenterai', 2), $message);
+        $this->assertTrue($DB->record_exists('presenterai_calsample', ['id' => $scored]));
+        $this->assertSame(2, $DB->count_records('presenterai_calmark', ['sampleid' => $scored]));
+
+        self::post(['id' => $this->cm->id, 'action' => 'deletesample', 'sampleid' => $scored, 'confirm' => 1]);
+        [$message, $type] = calibration_actions::run(
+            'deletesample',
+            $this->instance,
+            $this->cm,
+            $this->ctx,
+            (int) $this->teacher->id,
+            0
+        );
+        $this->assertSame(\core\output\notification::NOTIFY_SUCCESS, $type);
+        $this->assertFalse($DB->record_exists('presenterai_calsample', ['id' => $scored]));
+        $this->assertSame(0, $DB->count_records('presenterai_calmark', ['sampleid' => $scored]));
+
+        self::post(['id' => $this->cm->id, 'action' => 'deletesample', 'sampleid' => $unscored]);
+        [, $type] = calibration_actions::run('deletesample', $this->instance, $this->cm, $this->ctx, (int) $this->teacher->id, 0);
+        $this->assertSame(\core\output\notification::NOTIFY_SUCCESS, $type);
+        $this->assertFalse($DB->record_exists('presenterai_calsample', ['id' => $unscored]));
+    }
+
+    /**
+     * The attempt list shows the 100 newest eligible attempts with a note when there are more, and
+     * adding checks the posted ids by the same rule without the cap.
+     *
+     * @return void
+     */
+    public function test_attempt_picker_caps_at_one_hundred_and_validates_past_the_cap(): void {
+        global $DB;
+        $studentroleid = (int) $DB->get_field('role', 'id', ['shortname' => 'student']);
+        $enrol = enrol_get_plugin('manual');
+        $instance = $DB->get_record('enrol', ['courseid' => $this->course->id, 'enrol' => 'manual'], '*', MUST_EXIST);
+        $base = time() - 100000;
+        $ids = [];
+        for ($i = 0; $i < 150; $i++) {
+            $user = $this->getDataGenerator()->create_user();
+            $enrol->enrol_user($instance, (int) $user->id, $studentroleid);
+            $recid = (int) $DB->insert_record('presenterai_recording', (object) [
+                'presenteraiid' => $this->instance->id,
+                'userid' => $user->id,
+                'attemptnumber' => 1,
+                'status' => 'scored',
+                'transcript' => 'Speech ' . $i,
+                'durationseconds' => 60,
+                'timecreated' => $base + $i,
+                'timemodified' => $base + $i,
+            ]);
+            $DB->insert_record('presenterai_score', (object) [
+                'recordingid' => $recid, 'userid' => $user->id, 'origin' => 'ai', 'scores' => '[]',
+                'rawsum' => 0, 'rawmax' => 0, 'released' => 1, 'timecreated' => $base + $i,
+            ]);
+            $ids[] = $recid;
+        }
+
+        $attempts = $this->export()['attempts'];
+        $this->assertCount(calibrate_page::PICKER_LIMIT, $attempts['list']);
+        $this->assertTrue($attempts['capped']);
+        $this->assertSame(get_string('calibration_attemptscapped', 'mod_presenterai', 100), $attempts['cappedtext']);
+        $this->assertSame(array_reverse(array_slice($ids, 50)), array_column($attempts['list'], 'id'));
+
+        // The helper takes the limit itself, rather than reading every attempt.
+        $this->assertCount(7, calibration_samples::pickable_attempts(
+            $this->instance,
+            $this->cm,
+            $this->ctx,
+            (int) $this->teacher->id,
+            0,
+            7
+        ));
+
+        // The oldest attempt isn't listed, but can still be added.
+        [$message] = calibration_actions::add_attempts(
+            $this->instance,
+            $this->cm,
+            $this->ctx,
+            (int) $this->teacher->id,
+            [$ids[0]],
+            0
+        );
+        $this->assertSame(get_string('calibration_attemptsadded_one', 'mod_presenterai', 1), $message);
+        $this->assertTrue($DB->record_exists('presenterai_calsample', ['recordingid' => $ids[0]]));
+    }
+
+    /**
+     * Apply ticks every offered criterion and says it replaces the calibration in use; applying fewer
+     * criteria than are active now is allowed.
+     *
+     * @return void
+     */
+    public function test_apply_replaces_and_may_apply_fewer_criteria(): void {
+        global $PAGE;
+        calibration::save(
+            $this->instance,
+            $this->ctx,
+            ['introduction' => [5 => 4], 'delivery' => [5 => 4]],
+            [],
+            (int) $this->teacher->id
+        );
+        $this->offerable_samples();
+
+        $context = $this->export();
+        $html = $PAGE->get_renderer('core')->render_from_template('mod_presenterai/calibrate', $context);
+        $this->assertStringContainsString(get_string('calibration_apply_replaces', 'mod_presenterai'), $html);
+        $token = calibration_actions::key_token('introduction', self::INTRO_TABLE);
+        $this->assertMatchesRegularExpression('~name="apply\[\]" value="' . $token . '" checked~', $html);
+
+        [, $type] = calibration_actions::apply($this->instance, $this->cm, $this->ctx, (int) $this->teacher->id, [$token]);
+        $this->assertSame(\core\output\notification::NOTIFY_SUCCESS, $type);
+        $this->assertSame(['introduction' => self::INTRO_TABLE], calibration::active((int) $this->instance->id)->tables);
+    }
+
+    /**
      * Rescoring needs useai, and on core AI it says so and queues nothing.
      *
      * @return void
      */
     public function test_rescore_refusals(): void {
         global $DB;
-        $id = $this->sample(3, 3);
+        $id = $this->sample(3, 3, ['aimodel' => 'an-older-model']);
         $this->use_core_route();
         [$message] = calibration_actions::rescore($this->instance, $this->cm, $this->ctx, (int) $this->teacher->id);
         $this->assertSame(get_string('calibration_unavailable_core', 'mod_presenterai'), $message);

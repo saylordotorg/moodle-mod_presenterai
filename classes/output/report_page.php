@@ -116,6 +116,7 @@ final class report_page implements \renderable, \templatable {
             'graded' => (int) $this->instance->grade !== 0,
             'groupselector' => $this->groupselector,
             'hasrows' => !empty($rows),
+            'hasadjusted' => in_array(true, array_column($rows, 'aiadjusted'), true),
             'rows' => $rows,
             'hasheld' => $held > 0,
             'heldtext' => $held > 0 ? get_string('report_heldcount', 'mod_presenterai', $held) : '',
