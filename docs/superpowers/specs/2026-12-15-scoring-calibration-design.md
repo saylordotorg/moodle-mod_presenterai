@@ -1,6 +1,6 @@
 # Scoring calibration: design
 
-Date: 2026-12-15. Target release: 0.10.0. Status: awaiting approval.
+Date: 2026-12-15. Target release: 0.10.0. Status: approved 2026-12-16.
 
 ## Why
 
