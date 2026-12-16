@@ -144,31 +144,49 @@ final class grade_page_test extends \advanced_testcase {
     }
 
     /**
-     * A score the AI gave and a calibration adjusted, for the learner's attempt.
+     * Store a score for the learner's attempt.
      *
-     * @param string $origin The score's origin.
-     * @return array [recording, time the calibration was applied]
+     * @param \stdClass $rec The recording.
+     * @param string $origin 'ai' or 'teacher'.
+     * @param bool $adjusted Whether the criterion carries the calibration keys.
+     * @param int $timecreated When it was written.
+     * @return int The time the calibration was applied.
      */
-    private function adjusted_score(string $origin = 'ai'): array {
+    private function add_score(\stdClass $rec, string $origin, bool $adjusted, int $timecreated): int {
         global $DB;
 
-        $generator = $this->getDataGenerator();
-        $rec = $this->recording();
         $applied = mktime(12, 0, 0, 3, 5, 2026);
-        $calid = $DB->insert_record('presenterai_calibration', (object) [
-            'presenteraiid' => $this->instance->id, 'rubrichash' => str_repeat('a', 40), 'mapping' => '{}',
-            'active' => 1, 'appliedby' => 2, 'timeapplied' => $applied,
-        ]);
         $criterion = ['name' => 'Content', 'score' => 4, 'max_score' => 5, 'feedback' => 'Clear.', 'assessed' => true];
-        if ($origin === 'ai') {
+        if ($adjusted) {
+            $calid = $DB->insert_record('presenterai_calibration', (object) [
+                'presenteraiid' => $this->instance->id, 'rubrichash' => str_repeat('a', 40), 'mapping' => '{}',
+                'active' => 1, 'appliedby' => 2, 'timeapplied' => $applied,
+            ]);
             $criterion += ['ai_score' => 5, 'calibrated' => true, 'calibrationid' => $calid];
         }
-        $generator->get_plugin_generator('mod_presenterai')->create_score([
+        $this->getDataGenerator()->get_plugin_generator('mod_presenterai')->create_score([
             'recordingid' => $rec->id, 'origin' => $origin, 'scores' => json_encode([$criterion]),
-            'rawsum' => 4, 'rawmax' => 5, 'overallpct' => 80.00,
+            'rawsum' => 4, 'rawmax' => 5, 'overallpct' => 80.00, 'timecreated' => $timecreated,
         ]);
 
-        return [$rec, $applied];
+        return $applied;
+    }
+
+    /**
+     * The expected list for the adjusted criterion.
+     *
+     * @param int $applied When the calibration was applied.
+     * @return array
+     */
+    private function expected_adjustments(int $applied): array {
+        return [[
+            'name' => 'Content',
+            'note' => get_string('calibration_adjusted_note', 'mod_presenterai', (object) [
+                'ai' => 5,
+                'adjusted' => 4,
+                'date' => userdate($applied, get_string('strftimedate', 'langconfig')),
+            ]),
+        ]];
     }
 
     /**
@@ -177,35 +195,57 @@ final class grade_page_test extends \advanced_testcase {
      * @return void
      */
     public function test_adjusted_criterion_shows_both_levels_to_a_teacher(): void {
-        [$rec, $applied] = $this->adjusted_score();
+        $rec = $this->recording();
+        $applied = $this->add_score($rec, 'ai', true, time());
         $data = $this->export($rec, (int) $this->teacher->id);
 
         $this->assertTrue($data['hasadjustments']);
-        $this->assertSame([[
-            'name' => 'Content',
-            'note' => get_string('calibration_adjusted_note', 'mod_presenterai', (object) [
-                'ai' => 5,
-                'adjusted' => 4,
-                'date' => userdate($applied, get_string('strftimedate', 'langconfig')),
-            ]),
-        ]], $data['adjustments']);
-        $this->assertStringContainsString('5', $data['adjustments'][0]['note']);
-        $this->assertStringContainsString('4', $data['adjustments'][0]['note']);
+        $this->assertSame($this->expected_adjustments($applied), $data['adjustments']);
     }
 
     /**
-     * Someone who can't grade sees none of it, and a teacher's own score has no note.
+     * A teacher's score saved over an adjusted AI score leaves the AI's level visible, from the AI row.
      *
      * @return void
      */
-    public function test_no_adjustments_without_the_grade_capability_or_for_a_teacher_score(): void {
-        [$rec] = $this->adjusted_score();
-        $data = $this->export($rec, (int) $this->learner->id);
+    public function test_list_survives_a_teacher_score_on_top(): void {
+        $rec = $this->recording();
+        $applied = $this->add_score($rec, 'ai', true, time() - 100);
+        // The teacher's own criteria never produce a note, even in a fixture that carries the keys.
+        $this->add_score($rec, 'teacher', true, time());
+        $data = $this->export($rec, (int) $this->teacher->id);
+
+        $this->assertTrue($data['hasadjustments']);
+        $this->assertSame($this->expected_adjustments($applied), $data['adjustments']);
+        $this->assertStringContainsString('AI', $data['adjustmentsheading']);
+    }
+
+    /**
+     * A teacher-origin row carrying the calibration keys, with no adjusted AI row, produces no list.
+     *
+     * @return void
+     */
+    public function test_teacher_score_never_produces_a_note(): void {
+        $rec = $this->recording();
+        $this->add_score($rec, 'teacher', true, time());
+        $data = $this->export($rec, (int) $this->teacher->id);
+
         $this->assertFalse($data['hasadjustments']);
         $this->assertSame([], $data['adjustments']);
+    }
 
-        [$rec2] = $this->adjusted_score('teacher');
-        $this->assertFalse($this->export($rec2, (int) $this->teacher->id)['hasadjustments']);
+    /**
+     * Someone who may not grade never gets the list.
+     *
+     * @return void
+     */
+    public function test_no_adjustments_without_the_grade_capability(): void {
+        $rec = $this->recording();
+        $this->add_score($rec, 'ai', true, time());
+        $data = $this->export($rec, (int) $this->learner->id);
+
+        $this->assertFalse($data['hasadjustments']);
+        $this->assertSame([], $data['adjustments']);
     }
 
     /**

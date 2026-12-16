@@ -497,6 +497,30 @@ final class privacy_provider_test extends \core_privacy\tests\provider_testcase 
     }
 
     /**
+     * The export of an adjusted score has the adjusted level and none of the calibration working.
+     *
+     * @return void
+     */
+    public function test_export_leaves_out_the_ais_original_level(): void {
+        global $DB;
+
+        $DB->set_field('presenterai_score', 'scores', json_encode([
+            ['name' => 'Content', 'score' => 4, 'max_score' => 5, 'feedback' => 'Clear.', 'assessed' => true,
+                'ai_score' => 5, 'calibrated' => true, 'calibrationid' => 7],
+        ]), ['recordingid' => $this->alicefs->id, 'origin' => 'ai']);
+
+        $this->export_context_data_for_user((int) $this->alice->id, $this->context, 'mod_presenterai');
+        $data = writer::with_context($this->context)->get_data($this->attempt_path($this->alicefs));
+        $ai = array_values(array_filter($data->scores, fn($score) => $score->origin === 'ai'))[0];
+
+        $this->assertSame(4, $ai->criteria[0]->score);
+        $json = json_encode($data);
+        foreach (['ai_score', 'calibrated', 'calibrationid'] as $forbidden) {
+            $this->assertStringNotContainsString($forbidden, $json);
+        }
+    }
+
+    /**
      * A learner's deletion takes their gate log rows and nobody else's.
      *
      * @return void

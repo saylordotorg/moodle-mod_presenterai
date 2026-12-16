@@ -172,10 +172,11 @@ final class grade_page implements \renderable, \templatable {
     }
 
     /**
-     * The criteria a calibration adjusted in the attempt's current AI score, each with its note.
+     * The criteria a calibration adjusted in the attempt's latest AI score, each with its note.
      *
-     * Only the grader's screen shows these: the AI's level is the plugin's working, and
-     * the level the form is prefilled with is the adjusted one. A teacher's score has none.
+     * Read from the latest AI-origin score even when a teacher's score has since become the current one, so the
+     * grader can still see what the AI gave. A teacher's own score never produces a note. Only someone who may
+     * grade the attempt gets the list: the AI's level is the plugin's working, not the learner's grade.
      *
      * @return array[] List of ['name' => HTML, 'note' => string].
      */
@@ -183,8 +184,9 @@ final class grade_page implements \renderable, \templatable {
         if (!access::may_grade($this->rec, $this->context, $this->viewerid)) {
             return [];
         }
-        $score = score_manager::current_score((int) $this->rec->id);
-        if ($score === null || (string) $score->origin !== score_manager::ORIGIN_AI) {
+        $recid = (int) $this->rec->id;
+        $score = score_manager::latest_by_origin([$recid], score_manager::ORIGIN_AI)[$recid] ?? null;
+        if ($score === null) {
             return [];
         }
         $out = [];

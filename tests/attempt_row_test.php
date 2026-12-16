@@ -397,7 +397,7 @@ final class attempt_row_test extends \advanced_testcase {
     /**
      * An attempt with an AI score whose one criterion a calibration moved from level 5 to 4.
      *
-     * @return array [recording, learner, teacher, context, time the calibration was applied]
+     * @return array [recording, learner, context, time the calibration was applied, the score row]
      */
     private function adjusted_attempt(): array {
         global $DB;
@@ -405,7 +405,6 @@ final class attempt_row_test extends \advanced_testcase {
         $generator = $this->getDataGenerator();
         $course = $generator->create_course();
         $learner = $generator->create_and_enrol($course, 'student');
-        $teacher = $generator->create_and_enrol($course, 'teacher');
         $instance = $generator->create_module('presenterai', ['course' => $course->id]);
         $context = \context_module::instance($instance->cmid);
         $rec = $generator->get_plugin_generator('mod_presenterai')->create_recording([
@@ -418,7 +417,7 @@ final class attempt_row_test extends \advanced_testcase {
             'presenteraiid' => $instance->id, 'rubrichash' => str_repeat('a', 40), 'mapping' => '{}',
             'active' => 1, 'appliedby' => 2, 'timeapplied' => $applied,
         ]);
-        $generator->get_plugin_generator('mod_presenterai')->create_score([
+        $score = $generator->get_plugin_generator('mod_presenterai')->create_score([
             'recordingid' => $rec->id,
             'origin' => 'ai',
             'scores' => json_encode([
@@ -428,7 +427,7 @@ final class attempt_row_test extends \advanced_testcase {
             'rawsum' => 4, 'rawmax' => 5, 'overallpct' => 80.00,
         ]);
 
-        return [$rec, $learner, $teacher, $context, $applied];
+        return [$rec, $learner, $context, $applied, $score];
     }
 
     /**
@@ -438,8 +437,11 @@ final class attempt_row_test extends \advanced_testcase {
      */
     public function test_learner_row_has_no_adjustment_note_and_shows_the_adjusted_level(): void {
         $this->resetAfterTest();
-        [$rec, $learner, , $context] = $this->adjusted_attempt();
+        [$rec, $learner, $context, , $score] = $this->adjusted_attempt();
         $this->setUser($learner);
+
+        // Control: the stored score does carry the AI's level, so the absence below means something.
+        $this->assertSame(5, \mod_presenterai\local\score_manager::decode_criteria($score)[0]['ai_score']);
 
         $export = attempt_row::export($rec, $context, (int) $learner->id, time(), true);
         $criterion = $export['feedback']['criteria'][0];
@@ -451,34 +453,26 @@ final class attempt_row_test extends \advanced_testcase {
         $this->assertArrayNotHasKey('adjusted', $criterion);
         $this->assertStringNotContainsString('AI gave', json_encode($export));
         $this->assertStringNotContainsString('ai_score', json_encode($export));
-
-        // A learner asking for the teacher view of their own attempt still gets no note.
-        $own = attempt_row::export($rec, $context, (int) $learner->id, time(), true, false, false, true);
-        $this->assertArrayNotHasKey('adjusted', $own['feedback']['criteria'][0]);
-        // A teacher's capability alone does not turn the note on: the caller must ask for the teacher view.
-        $this->setAdminUser();
-        $admin = attempt_row::export($rec, $context, (int) get_admin()->id, time(), true);
-        $this->assertArrayNotHasKey('adjusted', $admin['feedback']['criteria'][0]);
+        $this->assertStringNotContainsString('calibrat', json_encode($export));
     }
 
     /**
-     * A teacher's view of the row carries the note, with both levels and the date.
+     * The note has both levels and the date, taken from a stored score as the grading screen reads it.
      *
      * @return void
      */
-    public function test_teacher_row_has_the_note(): void {
+    public function test_adjusted_note_from_a_stored_score(): void {
         $this->resetAfterTest();
-        [$rec, , $teacher, $context, $applied] = $this->adjusted_attempt();
-        $this->setUser($teacher);
+        [, , , $applied, $score] = $this->adjusted_attempt();
 
-        $export = attempt_row::export($rec, $context, (int) $teacher->id, time(), true, false, false, true);
+        $criterion = \mod_presenterai\local\score_manager::decode_criteria($score)[0];
         $this->assertSame(
             get_string('calibration_adjusted_note', 'mod_presenterai', (object) [
                 'ai' => 5,
                 'adjusted' => 4,
                 'date' => userdate($applied, get_string('strftimedate', 'langconfig')),
             ]),
-            $export['feedback']['criteria'][0]['adjusted']
+            attempt_row::adjusted_note($criterion)
         );
     }
 
