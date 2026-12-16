@@ -287,18 +287,47 @@ class calibration_samples {
      * Whether a scored sample was scored under the current scoring prompt and model.
      *
      * A sample scored before the rubric, the activity's scoring settings or the model changed is stale.
-     * A sample with no hash (scored before hashes were kept) is stale too.
+     * A sample with no hash (scored before hashes were kept) is stale too. So is an attempt sample with
+     * a score that came from the audio, when the audio model that scored it isn't the one now or wasn't
+     * recorded. A sample with no audio-based score doesn't depend on the audio model.
      *
      * @param \stdClass $sample The sample row.
      * @param string[] $model calibration::current_model().
      * @param string $hash calibration::rubric_hash() now.
+     * @param string $audio calibration::audio_model_key() of the audio model now; '' when audio scoring is off.
      * @return bool
      */
-    public static function is_current(\stdClass $sample, array $model, string $hash): bool {
+    public static function is_current(\stdClass $sample, array $model, string $hash, string $audio): bool {
+        if (self::audio_scored($sample) && ($audio === '' || (string) ($sample->audiomodel ?? '') !== $audio)) {
+            return false;
+        }
         return (string) $sample->airoute === $model['route']
             && (string) $sample->aimodel === $model['model']
             && !empty($sample->rubrichash)
             && hash_equals((string) $sample->rubrichash, $hash);
+    }
+
+    /**
+     * Whether a sample holds a score that came from the audio: an attempt sample with an entry whose basis
+     * is audio_criteria::BASIS_AUDIO. A generated sample has no audio, whatever its entries say.
+     *
+     * @param \stdClass $sample The sample row.
+     * @return bool
+     */
+    public static function audio_scored(\stdClass $sample): bool {
+        if ((string) $sample->kind !== self::KIND_ATTEMPT) {
+            return false;
+        }
+        $entries = json_decode((string) ($sample->aiscores ?? ''), true);
+        if (!is_array($entries)) {
+            return false;
+        }
+        foreach ($entries as $entry) {
+            if (is_array($entry) && ($entry['basis'] ?? null) === audio_criteria::BASIS_AUDIO) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -388,7 +417,8 @@ class calibration_samples {
      * The samples "Score the samples again" would queue.
      *
      * A usable sample that is scored but stale (is_current()), or that failed and has text to score. Not a
-     * sample scored under the current rubric and model, one still being written or waiting for its task,
+     * sample scored under the current rubric and model (and audio model, for its audio-based scores), one
+     * still being written or waiting for its task,
      * a real attempt whose recording or transcript is gone, or a written sample that failed before it had
      * any text (it can only be deleted).
      *
@@ -402,12 +432,13 @@ class calibration_samples {
             calibration::eligible(rubric_manager::resolve($instance, $ctx)['criteria'], $instance),
             $instance
         );
+        $audio = calibration::audio_model_key(calibration::current_audio_model());
         $out = [];
         foreach (self::list((int) $instance->id) as $sample) {
             if (!$sample->usable) {
                 continue;
             }
-            $stale = $sample->aistatus === self::STATUS_SCORED && !self::is_current($sample, $model, $hash);
+            $stale = $sample->aistatus === self::STATUS_SCORED && !self::is_current($sample, $model, $hash, $audio);
             $failed = $sample->aistatus === self::STATUS_FAILED
                 && ($sample->kind === self::KIND_ATTEMPT || trim((string) $sample->transcript) !== '');
             if ($stale || $failed) {
@@ -527,14 +558,21 @@ class calibration_samples {
                 );
             }
             $model = calibration::current_model();
-            $DB->update_record('presenterai_calsample', (object) [
+            $row = (object) [
                 'id' => $sample->id,
+                'kind' => $sample->kind,
                 'aiscores' => json_encode(array_values($criteria)),
                 'airoute' => $model['route'],
                 'aimodel' => $model['model'],
                 'rubrichash' => calibration::rubric_hash($prompted, $instance),
                 'aistatus' => self::STATUS_SCORED,
-            ]);
+            ];
+            // The audio model, only when the audio actually scored something on this sample.
+            $row->audiomodel = self::audio_scored($row)
+                ? calibration::audio_model_key(calibration::current_audio_model())
+                : null;
+            unset($row->kind);
+            $DB->update_record('presenterai_calsample', $row);
         } catch (ai_exception $e) {
             if ($e->reason === ai_exception::RATE_LIMITED && $deferrals < scorer::MAX_DEFERRALS) {
                 // The running task's own row would suppress an identical one, so the deferral count

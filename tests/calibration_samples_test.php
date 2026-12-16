@@ -547,6 +547,7 @@ final class calibration_samples_test extends \advanced_testcase {
         calibration_samples::score($id);
 
         $this->assertSame('scored', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $id]));
+        $this->assertNull($DB->get_field('presenterai_calsample', 'audiomodel', ['id' => $id]), 'No audio scored it.');
         $this->assertStringContainsString('Harnessing the wind', $client->calls[0][0] . $client->calls[0][1]);
         $this->assertSame(0, $DB->count_records('presenterai_score'));
         $usage = $DB->get_records('presenterai_aiusage');
@@ -601,6 +602,12 @@ final class calibration_samples_test extends \advanced_testcase {
         }
         $this->assertSame('audio', $byname['Delivery']['basis']);
         $this->assertSame(5, (int) $byname['Delivery']['score']);
+        // The audio model that scored it is recorded with the sample.
+        $this->assertSame(
+            calibration::audio_model_key(calibration::current_audio_model()),
+            $sample->audiomodel
+        );
+        $this->assertNotSame('', (string) $sample->audiomodel);
         $audio = $DB->get_record('presenterai_aiusage', ['action' => 'audio_score'], '*', MUST_EXIST);
         $this->assertSame((int) $this->teacher->id, (int) $audio->userid);
         $this->assertSame((int) $rec->id, (int) $audio->recordingid);

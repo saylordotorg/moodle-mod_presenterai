@@ -44,8 +44,9 @@
     * cangenerate, generate - Whether the generate form shows; its default and max.
     * attempts - canadd, hasattempts, list (id, inputid, label), capped, cappedtext.
     * comparison - hidden, hiddentext, showurl (the note and link shown instead while the viewer has
-      samples left to score), hascriteria, canapply, samples, criteria (name, n, gap, exact,
-      raterlevels, offered, changes, before, after, warnings, token, inputid, applyaria).
+      samples left to score), hascriteria, canapply, dropped (names: the criteria Apply would stop
+      adjusting; only when there are any), samples, criteria (name, n, gap, exact, raterlevels,
+      offered, changes, before, after, warnings, token, inputid, applyaria).
 
     Example context (json):
     {
@@ -354,6 +355,14 @@
         {{#comparison.canapply}}
         <p>{{#str}}calibration_apply_intro, mod_presenterai{{/str}}</p>
         <p>{{#str}}calibration_apply_replaces, mod_presenterai{{/str}}</p>
+        {{#comparison.dropped}}
+        <p>{{#str}}calibration_apply_dropped, mod_presenterai{{/str}}</p>
+        <ul>
+            {{#names}}
+            <li>{{.}}</li>
+            {{/names}}
+        </ul>
+        {{/comparison.dropped}}
         <button type="submit" class="btn btn-primary">{{#str}}calibration_apply, mod_presenterai{{/str}}</button>
     </form>
         {{/comparison.canapply}}

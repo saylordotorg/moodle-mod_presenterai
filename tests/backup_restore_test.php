@@ -911,6 +911,7 @@ final class backup_restore_test extends \advanced_testcase {
                 'airoute' => 'claude',
                 'aimodel' => 'a-model',
                 'rubrichash' => sha1('the rubric it was scored under'),
+                'audiomodel' => $kind === 'attempt' ? 'gemini:audio-one' : null,
                 'createdby' => $teacher->id,
                 'timecreated' => time(),
             ]);
@@ -1129,6 +1130,7 @@ final class backup_restore_test extends \advanced_testcase {
         $this->assertSame((int) $newrec->id, (int) $attempt->recordingid);
         $this->assertNotSame((int) $fsrec->id, (int) $attempt->recordingid);
         $this->assertSame((int) $teacher->id, (int) $attempt->createdby);
+        $this->assertSame('gemini:audio-one', $attempt->audiomodel);
 
         $this->assertSame(2, $DB->count_records_select(
             'presenterai_calmark',
@@ -1157,7 +1159,7 @@ final class backup_restore_test extends \advanced_testcase {
 
     /**
      * A backup whose calibration rows lack the route and model elements still restores, with '' in those
-     * NOT NULL columns, which have no default.
+     * NOT NULL columns, which have no default, and null for a missing audiomodel.
      *
      * @return void
      */
@@ -1171,7 +1173,13 @@ final class backup_restore_test extends \advanced_testcase {
         $stripped = 0;
         $edit = function (string $path) use (&$stripped): void {
             foreach (glob($path . '/activities/presenterai_*/presenterai.xml') as $file) {
-                $xml = preg_replace('~\s*<(airoute|aimodel|route|model)>[^<]*</\1>~', '', file_get_contents($file), -1, $count);
+                $xml = preg_replace(
+                    '~\s*<(airoute|aimodel|audiomodel|route|model)>[^<]*</\1>~',
+                    '',
+                    file_get_contents($file),
+                    -1,
+                    $count
+                );
                 $stripped += $count;
                 file_put_contents($file, $xml);
             }
@@ -1189,6 +1197,7 @@ final class backup_restore_test extends \advanced_testcase {
         foreach ($samples as $sample) {
             $this->assertSame('', $sample->airoute);
             $this->assertSame('', $sample->aimodel);
+            $this->assertNull($sample->audiomodel);
         }
     }
 }

@@ -405,11 +405,15 @@ final class calibration_test extends \advanced_testcase {
         ];
         foreach ($bad as $what => $table) {
             $id = calibration::save($this->instance, $this->ctx, ['introduction' => $table, 'body' => [5 => 4]], [], 2);
-            $this->assertSame(['body' => [5 => 4]], calibration::active((int) $this->instance->id)->tables, $what);
+            $this->assertSame(
+                ['body' => [1 => 1, 2 => 2, 3 => 3, 4 => 4, 5 => 4]],
+                calibration::active((int) $this->instance->id)->tables,
+                $what
+            );
 
             $DB->set_field('presenterai_calibration', 'mapping', json_encode([
                 'introduction' => array_map('intval', $table),
-                'body' => ['5' => 4],
+                'body' => ['1' => 1, '2' => 2, '3' => 3, '4' => 4, '5' => 4],
             ], JSON_FORCE_OBJECT), ['id' => $id]);
             $input = [];
             foreach (array_keys($table) as $from) {
@@ -422,6 +426,44 @@ final class calibration_test extends \advanced_testcase {
 
         $this->expectException(\invalid_parameter_exception::class);
         calibration::save($this->instance, $this->ctx, ['introduction' => [5 => 3]], [], 2);
+    }
+
+    /**
+     * A table must name every level from 1 with no gap: planted by hand as {"3": 4}, it is not applied,
+     * while a table save() filled in is.
+     *
+     * @return void
+     */
+    public function test_a_table_with_missing_levels_is_not_applied(): void {
+        global $DB;
+        $this->use_rubric([
+            ['name' => 'Introduction', 'description' => 'd', 'max_score' => 5],
+            ['name' => 'Body', 'description' => 'd', 'max_score' => 5],
+        ]);
+        $id = calibration::save($this->instance, $this->ctx, ['introduction' => [3 => 4], 'body' => [5 => 4]], [], 2);
+        $this->assertSame(
+            ['introduction' => [1 => 1, 2 => 2, 3 => 4, 4 => 4, 5 => 5], 'body' => [1 => 1, 2 => 2, 3 => 3, 4 => 4, 5 => 4]],
+            calibration::active((int) $this->instance->id)->tables,
+            'save() fills each level it was not given with itself.'
+        );
+
+        $DB->set_field('presenterai_calibration', 'mapping', json_encode([
+            'introduction' => ['3' => 4],
+            'body' => ['1' => 1, '2' => 2, '3' => 3, '4' => 4, '5' => 4],
+        ]), ['id' => $id]);
+
+        $this->assertSame(
+            ['body' => [1 => 1, 2 => 2, 3 => 3, 4 => 4, 5 => 4]],
+            calibration::active((int) $this->instance->id)->tables
+        );
+        $out = calibration::apply_to_criteria(
+            [self::entry('Introduction', 3), self::entry('Body', 5)],
+            $this->instance,
+            $this->ctx
+        );
+        $this->assertSame(3, $out[0]['score'], 'A table with missing levels was applied.');
+        $this->assertArrayNotHasKey('calibrated', $out[0]);
+        $this->assertSame(4, $out[1]['score']);
     }
 
     /**
@@ -443,7 +485,7 @@ final class calibration_test extends \advanced_testcase {
         $active = calibration::active((int) $this->instance->id);
         $this->assertSame($second, (int) $active->id);
         $this->assertNotSame($first, $second);
-        $this->assertSame(['introduction' => [4 => 3]], $active->tables);
+        $this->assertSame(['introduction' => [1 => 1, 2 => 2, 3 => 3, 4 => 3, 5 => 5]], $active->tables);
         $this->assertSame('openai', $active->route);
         $this->assertSame('fake-model', $active->model);
         $this->assertSame(2, (int) $active->appliedby);
@@ -465,7 +507,10 @@ final class calibration_test extends \advanced_testcase {
             'citing' => [5 => 4],
             'nonesuch' => [5 => 4],
         ], [], 2);
-        $this->assertSame(['introduction' => [5 => 4]], calibration::active((int) $this->instance->id)->tables);
+        $this->assertSame(
+            ['introduction' => [1 => 1, 2 => 2, 3 => 3, 4 => 4, 5 => 4]],
+            calibration::active((int) $this->instance->id)->tables
+        );
         $this->assertGreaterThan(0, $id);
 
         $this->expectException(\invalid_parameter_exception::class);

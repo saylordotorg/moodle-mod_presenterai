@@ -100,6 +100,7 @@ $string['calibration_aiscores'] = 'The AI gave:';
 $string['calibration_applied'] = 'The calibration is applied. Future AI scores on this activity are adjusted.';
 $string['calibration_apply'] = 'Apply';
 $string['calibration_apply_aria'] = 'Apply the adjustment for {$a}';
+$string['calibration_apply_dropped'] = 'No longer offered. Applying will stop adjusting these:';
 $string['calibration_apply_intro'] = 'Apply changes future AI scores for the ticked criteria. Scores already given don\'t change; a teacher can rescore an attempt to get the adjusted score.';
 $string['calibration_apply_replaces'] = 'Applying replaces the calibration in use now. Criteria you don\'t tick won\'t be adjusted.';
 $string['calibration_attemptlabel'] = '{$a->name}, attempt {$a->attempt}, {$a->date}';

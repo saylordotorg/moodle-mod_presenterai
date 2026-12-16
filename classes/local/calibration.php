@@ -129,6 +129,17 @@ final class calibration {
     }
 
     /**
+     * The audio model as one string, "route:model", for a sample's audiomodel column.
+     *
+     * @param string[] $audio As current_audio_model() returns it.
+     * @return string '' when audio scoring is off.
+     */
+    public static function audio_model_key(array $audio): string {
+        $model = (string) ($audio['model'] ?? '');
+        return $model === '' ? '' : (string) ($audio['route'] ?? '') . ':' . $model;
+    }
+
+    /**
      * The route and model the scoring client reports, both '' when there is none.
      *
      * @return string[] ['route' => string, 'model' => string].
@@ -272,8 +283,9 @@ final class calibration {
      *
      * @param \stdClass $instance The presenterai row.
      * @param \context $ctx The activity's context.
-     * @param array $tables normalised name => [AI level => level]; names that aren't calibratable, and tables
-     *     that break the fit's rules (valid_table()), are dropped.
+     * @param array $tables normalised name => [AI level => level]; a level a table doesn't name is filled in
+     *     as itself. Names that aren't calibratable, and tables that then break the fit's rules
+     *     (valid_table()), are dropped.
      * @param array $stats How the fit was measured, kept as JSON. The audio scoring route and model now are
      *     added under STATS_AUDIO.
      * @param int $userid Who applied it.
@@ -299,6 +311,13 @@ final class calibration {
             $clean = [];
             foreach ($table as $from => $to) {
                 $clean[(int) $from] = (int) $to;
+            }
+            // A level the table doesn't name keeps the AI's level, so it is written down as itself.
+            if (!empty($clean)) {
+                for ($level = 1; $level <= $max; $level++) {
+                    $clean[$level] ??= $level;
+                }
+                ksort($clean);
             }
             if (!empty($clean) && self::valid_table($clean, $max)) {
                 $mapping[$key] = [];
@@ -439,16 +458,24 @@ final class calibration {
     }
 
     /**
-     * Whether an adjustment table keeps the fit's rules: every level from 1 (to the maximum, when one is
-     * given), no level moved more than calibration_fit::MAX_SHIFT, and a higher AI level never reported
-     * lower than a lower one.
+     * Whether an adjustment table keeps the fit's rules: its levels are exactly 1 to n with no gap (n is
+     * the maximum when one is given, else the highest level it names), every reported level is at least 1
+     * (and at most the maximum, when one is given), no level moved more than calibration_fit::MAX_SHIFT,
+     * and a higher AI level never reported lower than a lower one.
      *
      * @param int[] $table AI level => reported level.
      * @param int|null $max The criterion's maximum, or null when it isn't known here.
      * @return bool
      */
     private static function valid_table(array $table, ?int $max): bool {
+        if (empty($table)) {
+            return false;
+        }
         ksort($table);
+        $top = $max ?? (int) max(array_keys($table));
+        if (array_map('intval', array_keys($table)) !== range(1, max(1, $top))) {
+            return false;
+        }
         $previous = null;
         foreach ($table as $from => $to) {
             $from = (int) $from;

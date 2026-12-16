@@ -326,6 +326,7 @@ final class calibrate_page implements \renderable, \templatable {
         $eligible = $this->eligible();
         $model = calibration::current_model();
         $hash = calibration::rubric_hash($eligible, $this->instance);
+        $audio = calibration::audio_model_key(calibration::current_audio_model());
 
         $rows = [];
         $number = 0;
@@ -358,7 +359,7 @@ final class calibrate_page implements \renderable, \templatable {
                 && ($sample->kind === calibration_samples::KIND_ATTEMPT || trim((string) $sample->transcript) !== '');
             $canmark = $readable && $mayscore;
             $scored = $sample->aistatus === calibration_samples::STATUS_SCORED;
-            if ($canmark && $mine === null && $scored && calibration_samples::is_current($sample, $model, $hash)) {
+            if ($canmark && $mine === null && $scored && calibration_samples::is_current($sample, $model, $hash, $audio)) {
                 $left++;
             }
             $showai = $mine !== null && $scored;
@@ -456,7 +457,9 @@ final class calibrate_page implements \renderable, \templatable {
      * The comparison table and the Apply form.
      *
      * @param array $report As calibration_report::build() returns it.
-     * @return array ['hascriteria' => bool, 'canapply' => bool, 'samples' => int, 'criteria' => array[]].
+     * @return array ['hascriteria' => bool, 'canapply' => bool, 'samples' => int, 'criteria' => array[]], plus
+     *     'dropped' => ['names' => string[]] when Apply would stop adjusting criteria the calibration in use
+     *     adjusts now but the comparison no longer offers.
      */
     private function comparison(array $report): array {
         $rows = [];
@@ -493,7 +496,7 @@ final class calibrate_page implements \renderable, \templatable {
                 )),
             ];
         }
-        return [
+        $out = [
             'hidden' => false,
             'hiddentext' => '',
             'showurl' => '',
@@ -502,6 +505,27 @@ final class calibrate_page implements \renderable, \templatable {
             'samples' => (int) $report['samples'],
             'criteria' => $rows,
         ];
+        if ($out['canapply']) {
+            $offered = [];
+            foreach ($report['criteria'] as $criterion) {
+                if (!empty($criterion['offered'])) {
+                    $offered[] = (string) $criterion['key'];
+                }
+            }
+            $state = calibration::state($this->instance, $this->context);
+            $names = [];
+            if ($state['applies'] && $state['row'] !== null) {
+                foreach (array_keys($state['row']->tables) as $key) {
+                    if (!in_array((string) $key, $offered, true)) {
+                        $names[] = $this->criterion_name((string) $key);
+                    }
+                }
+            }
+            if ($names) {
+                $out['dropped'] = ['names' => $names];
+            }
+        }
+        return $out;
     }
 
     /**

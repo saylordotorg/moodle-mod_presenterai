@@ -265,6 +265,7 @@
         <FIELD NAME="airoute" TYPE="char" LENGTH="20" NOTNULL="true" SEQUENCE="false"/>
         <FIELD NAME="aimodel" TYPE="char" LENGTH="100" NOTNULL="true" SEQUENCE="false"/>
         <FIELD NAME="rubrichash" TYPE="char" LENGTH="40" NOTNULL="false" SEQUENCE="false" COMMENT="calibration::rubric_hash() when the sample was scored."/>
+        <FIELD NAME="audiomodel" TYPE="char" LENGTH="100" NOTNULL="false" SEQUENCE="false" COMMENT="calibration::audio_model_key() of the audio model that scored it, when the audio scored any criterion; null otherwise."/>
         <FIELD NAME="createdby" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
         <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
       </FIELDS>

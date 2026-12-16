@@ -116,7 +116,7 @@ class backup_presenterai_activity_structure_step extends backup_activity_structu
         $calsamples = new backup_nested_element('calsamples');
         $calsample = new backup_nested_element('calsample', ['id'], [
             'kind', 'recordingid', 'transcript', 'durationseconds', 'aiscores', 'aistatus', 'airoute', 'aimodel',
-            'rubrichash', 'createdby', 'timecreated',
+            'rubrichash', 'audiomodel', 'createdby', 'timecreated',
         ]);
         $calmarks = new backup_nested_element('calmarks');
         $calmark = new backup_nested_element('calmark', ['id'], ['sampleid', 'userid', 'scores', 'ratercomment', 'timemodified']);
@@ -186,7 +186,7 @@ class backup_presenterai_activity_structure_step extends backup_activity_structu
             );
             $calsample->set_source_sql(
                 "SELECT id, kind, recordingid, transcript, durationseconds, aiscores, aistatus, airoute, aimodel,
-                        rubrichash, 0 AS createdby, timecreated
+                        rubrichash, audiomodel, 0 AS createdby, timecreated
                    FROM {presenterai_calsample} WHERE presenteraiid = ? AND kind = 'generated' ORDER BY id",
                 [backup::VAR_PARENTID]
             );

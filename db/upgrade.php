@@ -299,6 +299,7 @@ function xmldb_presenterai_upgrade($oldversion) {
             $table->add_field('airoute', XMLDB_TYPE_CHAR, '20', null, XMLDB_NOTNULL, null, null);
             $table->add_field('aimodel', XMLDB_TYPE_CHAR, '100', null, XMLDB_NOTNULL, null, null);
             $table->add_field('rubrichash', XMLDB_TYPE_CHAR, '40', null, null, null, null);
+            $table->add_field('audiomodel', XMLDB_TYPE_CHAR, '100', null, null, null, null);
             $table->add_field('createdby', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
             $table->add_field('timecreated', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
             $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);

@@ -17,6 +17,7 @@
 namespace mod_presenterai;
 
 use mod_presenterai\local\ai\client_interface;
+use mod_presenterai\local\ai\gemini_audio_client;
 use mod_presenterai\local\ai\route_resolver;
 use mod_presenterai\local\audio_criteria;
 use mod_presenterai\local\calibration;
@@ -380,6 +381,8 @@ final class calibration_report_test extends \advanced_testcase {
      */
     public function test_audio_criterion_counts_only_attempt_samples_scored_from_audio(): void {
         $this->use_rubric([['name' => 'Pronunciation', 'description' => 'd', 'max_score' => 5, 'audio' => true]]);
+        route_resolver::set_test_audio(new gemini_audio_client('k', 'audio-one'));
+        $audiokey = calibration::audio_model_key(calibration::current_audio_model());
         $learner = $this->getDataGenerator()->create_and_enrol(get_course($this->instance->course), 'student');
         foreach ([audio_criteria::BASIS_AUDIO, audio_criteria::BASIS_TRANSCRIPT, null] as $basis) {
             $rec = $this->gen->create_recording([
@@ -391,7 +394,8 @@ final class calibration_report_test extends \advanced_testcase {
             $this->sample(
                 [$entry],
                 [['pronunciation' => 3]],
-                ['kind' => calibration_samples::KIND_ATTEMPT, 'recordingid' => $rec->id, 'transcript' => null]
+                ['kind' => calibration_samples::KIND_ATTEMPT, 'recordingid' => $rec->id, 'transcript' => null,
+                    'audiomodel' => $basis === audio_criteria::BASIS_AUDIO ? $audiokey : null]
             );
         }
 
@@ -409,6 +413,96 @@ final class calibration_report_test extends \advanced_testcase {
         // Four samples, but only the attempt with basis 'audio' counts: AI 4 against rater 3.
         $this->assertSame(1, $row['n']);
         $this->assertSame(1.0, $row['gap']);
+    }
+
+    /**
+     * An attempt sample scored from the audio, with its audio model recorded.
+     *
+     * @param \stdClass $learner Whose attempt it is.
+     * @param int $ai The AI's level on both criteria.
+     * @param int $rater The rater's level on both.
+     * @param string|null $audiomodel The audio model key to record.
+     * @return int The sample id.
+     */
+    private function audio_sample(\stdClass $learner, int $ai, int $rater, ?string $audiomodel): int {
+        $rec = $this->gen->create_recording([
+            'presenteraiid' => $this->instance->id,
+            'userid' => $learner->id,
+            'transcript' => 'A speech that is long enough.',
+        ]);
+        return $this->sample(
+            [self::entry('Introduction', $ai), self::entry('Pronunciation', $ai, ['basis' => audio_criteria::BASIS_AUDIO])],
+            [['introduction' => $rater, 'pronunciation' => $rater]],
+            ['kind' => calibration_samples::KIND_ATTEMPT, 'recordingid' => $rec->id, 'transcript' => null,
+                'audiomodel' => $audiomodel]
+        );
+    }
+
+    /**
+     * After the site's audio model changes, samples it scored from the audio are stale: left out of the
+     * comparison, offered for rescoring, and no table can be applied from them.
+     *
+     * @return void
+     */
+    public function test_audio_scored_samples_go_stale_when_the_audio_model_changes(): void {
+        $this->use_rubric([
+            ['name' => 'Introduction', 'description' => 'd', 'max_score' => 5],
+            ['name' => 'Pronunciation', 'description' => 'd', 'max_score' => 5, 'audio' => true],
+        ]);
+        $learner = $this->getDataGenerator()->create_and_enrol(get_course($this->instance->course), 'student');
+        route_resolver::set_test_audio(new gemini_audio_client('k', 'audio-one'));
+        $old = calibration::audio_model_key(calibration::current_audio_model());
+        $ids = [];
+        for ($i = 0; $i < 12; $i++) {
+            $ids[] = $this->audio_sample($learner, 5, 4, $old);
+        }
+        $report = calibration_report::build($this->instance, $this->ctx);
+        $this->assertSame(12, self::row($report, 'pronunciation')['n']);
+        $this->assertTrue(self::row($report, 'pronunciation')['offered']);
+        $this->assertSame([], calibration_samples::rescorable($this->instance, $this->ctx));
+
+        route_resolver::set_test_audio(new gemini_audio_client('k', 'audio-two'));
+        $report = calibration_report::build($this->instance, $this->ctx);
+
+        $this->assertSame(0, $report['samples']);
+        $this->assertSame(12, $report['stale']);
+        $this->assertSame(0, self::row($report, 'pronunciation')['n']);
+        $this->assertFalse(self::row($report, 'pronunciation')['offered']);
+        $this->assertSame([], calibration_report::tables_to_apply($report, ['pronunciation', 'introduction']));
+        $this->assertEqualsCanonicalizing($ids, calibration_samples::rescorable($this->instance, $this->ctx));
+
+        // A sample with an audio score but no recorded audio model is stale too.
+        route_resolver::set_test_audio(new gemini_audio_client('k', 'audio-one'));
+        $unknown = $this->audio_sample($learner, 5, 4, null);
+        $this->assertSame([$unknown], calibration_samples::rescorable($this->instance, $this->ctx));
+    }
+
+    /**
+     * Without audio-basis scores, the audio model makes no difference.
+     *
+     * @return void
+     */
+    public function test_samples_without_audio_scores_ignore_the_audio_model(): void {
+        $learner = $this->getDataGenerator()->create_and_enrol(get_course($this->instance->course), 'student');
+        $rec = $this->gen->create_recording([
+            'presenteraiid' => $this->instance->id,
+            'userid' => $learner->id,
+            'transcript' => 'A speech that is long enough.',
+        ]);
+        $this->sample(
+            [self::entry('Introduction', 4)],
+            [['introduction' => 3]],
+            ['kind' => calibration_samples::KIND_ATTEMPT, 'recordingid' => $rec->id, 'transcript' => null]
+        );
+        $this->sample([self::entry('Introduction', 4)], [['introduction' => 3]]);
+
+        route_resolver::set_test_audio(new gemini_audio_client('k', 'audio-two'));
+        $report = calibration_report::build($this->instance, $this->ctx);
+
+        $this->assertSame(2, $report['samples']);
+        $this->assertSame(0, $report['stale']);
+        $this->assertSame(2, self::row($report, 'introduction')['n']);
+        $this->assertSame([], calibration_samples::rescorable($this->instance, $this->ctx));
     }
 
     /**

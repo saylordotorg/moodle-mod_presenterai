@@ -1237,6 +1237,38 @@ final class calibrate_page_test extends \advanced_testcase {
     }
 
     /**
+     * Criteria adjusted now that the comparison no longer offers are listed beside Apply, because
+     * applying drops them; with none to drop there is no list.
+     *
+     * @return void
+     */
+    public function test_apply_lists_criteria_it_would_stop_adjusting(): void {
+        global $PAGE;
+        $this->offerable_samples();
+        $line = get_string('calibration_apply_dropped', 'mod_presenterai');
+
+        calibration::save($this->instance, $this->ctx, ['introduction' => [5 => 4]], [], (int) $this->teacher->id);
+        $context = $this->export();
+        $this->assertTrue($context['comparison']['canapply']);
+        $this->assertArrayNotHasKey('dropped', $context['comparison']);
+        $html = $PAGE->get_renderer('core')->render_from_template('mod_presenterai/calibrate', $context);
+        $this->assertStringNotContainsString($line, $html);
+
+        calibration::save(
+            $this->instance,
+            $this->ctx,
+            ['introduction' => [5 => 4], 'delivery' => [5 => 4]],
+            [],
+            (int) $this->teacher->id
+        );
+        $context = $this->export();
+        $this->assertSame(['names' => ['Delivery']], $context['comparison']['dropped']);
+        $html = $PAGE->get_renderer('core')->render_from_template('mod_presenterai/calibrate', $context);
+        $this->assertStringContainsString($line, $html);
+        $this->assertMatchesRegularExpression('~<li>\s*Delivery\s*</li>~', $html);
+    }
+
+    /**
      * Rescoring needs useai, and on core AI it says so and queues nothing.
      *
      * @return void

@@ -57,6 +57,7 @@ final class calibration_report {
         $eligible = calibration::eligible(rubric_manager::resolve($instance, $ctx)['criteria'], $instance);
         $model = calibration::current_model();
         $hash = calibration::rubric_hash($eligible, $instance);
+        $audio = calibration::audio_model_key(calibration::current_audio_model());
 
         $samples = [];
         $staleids = [];
@@ -71,13 +72,17 @@ final class calibration_report {
             if ($sample->aistatus !== calibration_samples::STATUS_SCORED) {
                 continue;
             }
-            if (!calibration_samples::is_current($sample, $model, $hash)) {
+            if (!calibration_samples::is_current($sample, $model, $hash, $audio)) {
                 $staleids[] = (int) $sample->id;
                 continue;
             }
             $entries = self::ai_entries((string) $sample->aiscores);
             if ($entries !== null) {
-                $samples[(int) $sample->id] = ['kind' => (string) $sample->kind, 'entries' => $entries];
+                $samples[(int) $sample->id] = [
+                    'kind' => (string) $sample->kind,
+                    'audiomodel' => (string) ($sample->audiomodel ?? ''),
+                    'entries' => $entries,
+                ];
             }
         }
 
@@ -87,7 +92,7 @@ final class calibration_report {
 
         $criteria = [];
         foreach ($eligible as $key => $criterion) {
-            $criteria[] = self::criterion((string) $key, $criterion, $samples, $marks, $available);
+            $criteria[] = self::criterion((string) $key, $criterion, $samples, $marks, $available, $audio);
         }
         return [
             'available' => $available,
@@ -142,15 +147,24 @@ final class calibration_report {
      *
      * @param string $key The normalised name.
      * @param array $criterion The resolved criterion.
-     * @param array[] $samples sample id => ['kind' => string, 'entries' => AI entries by normalised name].
+     * @param array[] $samples sample id => ['kind' => string, 'audiomodel' => string, 'entries' => AI entries
+     *     by normalised name].
      * @param array $marks sample id => mark rows.
      * @param bool $available Whether calibration can be used at all.
+     * @param string $audiomodel calibration::audio_model_key() of the audio model now.
      * @return array The criterion's entry, as build() documents.
      */
-    private static function criterion(string $key, array $criterion, array $samples, array $marks, bool $available): array {
+    private static function criterion(
+        string $key,
+        array $criterion,
+        array $samples,
+        array $marks,
+        bool $available,
+        string $audiomodel
+    ): array {
         $max = max(1, (int) ($criterion['max_score'] ?? 0));
         $audio = !empty($criterion['audio']);
-        [$pairs, $spread] = self::collect($key, $max, $audio, $samples, $marks);
+        [$pairs, $spread] = self::collect($key, $max, $audio ? $audiomodel : null, $samples, $marks);
 
         $gap = 0.0;
         $exact = 0;
@@ -189,12 +203,14 @@ final class calibration_report {
      *
      * @param string $key The normalised name.
      * @param int $max The criterion's top level.
-     * @param bool $audio Whether the criterion is judged from audio.
-     * @param array[] $samples sample id => ['kind' => string, 'entries' => AI entries by normalised name].
+     * @param string|null $audio For a criterion judged from audio, calibration::audio_model_key() of the audio
+     *     model now: a pair counts only when the audio scored it and that model is the one now. Null otherwise.
+     * @param array[] $samples sample id => ['kind' => string, 'audiomodel' => string, 'entries' => AI entries
+     *     by normalised name].
      * @param array $marks sample id => mark rows.
      * @return array [list of ['ai' => int, 'human' => float], list of per-sample mean pairwise differences].
      */
-    private static function collect(string $key, int $max, bool $audio, array $samples, array $marks): array {
+    private static function collect(string $key, int $max, ?string $audio, array $samples, array $marks): array {
         $pairs = [];
         $spread = [];
         foreach ($samples as $sampleid => $sample) {
@@ -202,7 +218,8 @@ final class calibration_report {
             if ($entry === null || empty($entry['assessed']) || !calibration_samples::is_level($entry['score'] ?? null, $max)) {
                 continue;
             }
-            if ($audio && !self::scored_from_audio($sample, $entry)) {
+            $audiomatch = $audio !== '' && $sample['audiomodel'] === $audio;
+            if ($audio !== null && (!self::scored_from_audio($sample, $entry) || !$audiomatch)) {
                 continue;
             }
             $raters = [];
