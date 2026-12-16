@@ -41,8 +41,9 @@ final class calibration_report {
      * @param \context $ctx The activity's context.
      * @return array ['available' => bool, 'samples' => int, 'stale' => int, 'pending' => int,
      *     'criteria' => array[]]. 'available' is false on Moodle core AI, where nothing is offered.
-     *     'samples' counts usable, scored samples from the current model that have a mark. 'stale' counts
-     *     usable, scored samples with a mark that another route or model scored (left out). 'pending' counts
+     *     'samples' counts usable, scored samples from the current model and rubric that have a mark. 'stale'
+     *     counts usable, scored samples with a mark that were scored on another route or model, or under
+     *     another rubric hash or none (calibration_samples::is_current(); left out). 'pending' counts
      *     usable samples still being written or scored. 'criteria' has one entry per eligible criterion in
      *     rubric order: key, name, max, n (pairs), gap, exact, raterlevels, fewtop, raterspread, table,
      *     before, after, offered, mixed, audio. 'raterspread' is taken over the samples that made a pair,
@@ -55,6 +56,7 @@ final class calibration_report {
         $available = calibration::available();
         $eligible = calibration::eligible(rubric_manager::resolve($instance, $ctx)['criteria'], $instance);
         $model = calibration::current_model();
+        $hash = calibration::rubric_hash($eligible, $instance);
 
         $samples = [];
         $staleids = [];
@@ -69,7 +71,7 @@ final class calibration_report {
             if ($sample->aistatus !== calibration_samples::STATUS_SCORED) {
                 continue;
             }
-            if ((string) $sample->airoute !== $model['route'] || (string) $sample->aimodel !== $model['model']) {
+            if (!calibration_samples::is_current($sample, $model, $hash)) {
                 $staleids[] = (int) $sample->id;
                 continue;
             }
@@ -197,7 +199,7 @@ final class calibration_report {
         $spread = [];
         foreach ($samples as $sampleid => $sample) {
             $entry = $sample['entries'][$key] ?? null;
-            if ($entry === null || empty($entry['assessed']) || !self::is_level($entry['score'] ?? null, $max)) {
+            if ($entry === null || empty($entry['assessed']) || !calibration_samples::is_level($entry['score'] ?? null, $max)) {
                 continue;
             }
             if ($audio && !self::scored_from_audio($sample, $entry)) {
@@ -205,7 +207,7 @@ final class calibration_report {
             }
             $raters = [];
             foreach ($marks[$sampleid] as $mark) {
-                if (self::is_level($mark->levels[$key] ?? null, $max)) {
+                if (calibration_samples::is_level($mark->levels[$key] ?? null, $max)) {
                     $raters[] = (int) $mark->levels[$key];
                 }
             }
@@ -230,17 +232,6 @@ final class calibration_report {
     private static function scored_from_audio(array $sample, array $entry): bool {
         return $sample['kind'] === calibration_samples::KIND_ATTEMPT
             && ($entry['basis'] ?? null) === audio_criteria::BASIS_AUDIO;
-    }
-
-    /**
-     * Whether a value is a whole level from 1 to the maximum.
-     *
-     * @param mixed $value The value.
-     * @param int $max The top level.
-     * @return bool
-     */
-    private static function is_level(mixed $value, int $max): bool {
-        return is_numeric($value) && (int) $value == $value && $value >= 1 && $value <= $max;
     }
 
     /**

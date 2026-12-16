@@ -78,7 +78,10 @@ final class calibration_generator {
      */
     public static function prompt(\stdClass $instance, \context $ctx, string $tier): array {
         $words = self::target_words($instance);
-        $topic = self::topic_title($instance);
+        $topic = self::sample_topic($instance);
+        if ($topic === '') {
+            $topic = \core_text::substr(trim((string) ($instance->name ?? '')), 0, scoring_prompt::MAX_TOPIC_CHARS);
+        }
         $sources = sources::parse($instance->sources ?? null);
         $required = sources::required($instance);
 
@@ -163,7 +166,7 @@ final class calibration_generator {
             'durationseconds' => (int) round(count_words($text) / self::WORDS_PER_MINUTE * 60),
             'aistatus' => calibration_samples::STATUS_PENDING,
         ]);
-        calibration_samples::queue_scoring((int) $sample->id);
+        calibration_samples::queue_scoring((int) $sample->id, $userid);
     }
 
     /**
@@ -227,20 +230,20 @@ final class calibration_generator {
     }
 
     /**
-     * The topic the speech is on: the first topic's title, else the activity's name.
+     * The topic a written sample is on: the activity's first topic's title, or '' when it has none.
+     *
+     * The generator writes on this topic (on the activity's name when it is ''), and the sample is scored
+     * with it as the topic title, as an attempt on that topic would be.
      *
      * @param \stdClass $instance The presenterai row.
      * @return string
      */
-    private static function topic_title(\stdClass $instance): string {
+    public static function sample_topic(\stdClass $instance): string {
         $topics = topic_manager::get_topics((int) $instance->id);
-        if (!empty($topics)) {
-            $title = trim((string) reset($topics)->title);
-            if ($title !== '') {
-                return \core_text::substr($title, 0, scoring_prompt::MAX_TOPIC_CHARS);
-            }
+        if (empty($topics)) {
+            return '';
         }
-        return \core_text::substr(trim((string) ($instance->name ?? '')), 0, scoring_prompt::MAX_TOPIC_CHARS);
+        return \core_text::substr(trim((string) reset($topics)->title), 0, scoring_prompt::MAX_TOPIC_CHARS);
     }
 
     /**
@@ -289,7 +292,8 @@ final class calibration_generator {
     }
 
     /**
-     * The rubric's criteria for the prompt: each name with its top and bottom level, or its description.
+     * The rubric's criteria for the prompt: each name with its top and bottom written level, by their own
+     * scores, or its description.
      *
      * @param \stdClass $instance The presenterai row.
      * @param \context $ctx The activity's context.
@@ -304,8 +308,8 @@ final class calibration_generator {
             if ($levels !== null) {
                 $top = reset($levels);
                 $bottom = end($levels);
-                $line .= ' | 5: ' . self::cap($top['label'] . ' ' . $top['description'])
-                    . ' | 1: ' . self::cap($bottom['label'] . ' ' . $bottom['description']);
+                $line .= ' | ' . (int) $top['score'] . ': ' . self::cap($top['label'] . ' ' . $top['description'])
+                    . ' | ' . (int) $bottom['score'] . ': ' . self::cap($bottom['label'] . ' ' . $bottom['description']);
             } else if (trim((string) ($criterion['description'] ?? '')) !== '') {
                 $line .= ': ' . self::cap((string) $criterion['description']);
             }

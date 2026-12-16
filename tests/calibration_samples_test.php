@@ -317,13 +317,13 @@ final class calibration_samples_test extends \advanced_testcase {
         $marks = calibration_samples::marks([$id]);
         $this->assertCount(1, $marks[$id]);
         $this->assertSame([$names[0] => 4], $marks[$id][0]->levels);
-        $this->assertSame('First look.', $marks[$id][0]->comment);
+        $this->assertSame('First look.', $marks[$id][0]->ratercomment);
 
         calibration_samples::save_mark((int) $this->instance->id, $id, (int) $this->teacher->id, [$names[1] => 2], '');
         $marks = calibration_samples::marks([$id]);
         $this->assertCount(1, $marks[$id]);
         $this->assertSame([$names[1] => 2], $marks[$id][0]->levels);
-        $this->assertNull($marks[$id][0]->comment);
+        $this->assertNull($marks[$id][0]->ratercomment);
         $this->assertSame(1, $DB->count_records('presenterai_calmark', ['sampleid' => $id]));
 
         calibration_samples::delete((int) $this->instance->id, $id);
@@ -347,6 +347,101 @@ final class calibration_samples_test extends \advanced_testcase {
 
         $this->assertSame('failed', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $id]));
         $this->assertCount(0, $client->calls);
+    }
+
+    /**
+     * Scoring runs as the user whose action queued it: their right to use the AI, their rate limit and
+     * their usage row, even when the sample's creator may no longer use the AI.
+     *
+     * @return void
+     */
+    public function test_scoring_runs_as_the_acting_user(): void {
+        global $DB;
+        $outsider = $this->getDataGenerator()->create_user();
+        $client = scorer_test::fake_client([$this->default_answer()]);
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
+        $id = $this->generated_sample((int) $outsider->id);
+        calibration_samples::queue_scoring($id, (int) $this->teacher->id);
+
+        $tasks = \core\task\manager::get_adhoc_tasks(score_calibration_sample::class);
+        $this->assertSame((int) $this->teacher->id, (int) reset($tasks)->get_custom_data()->userid);
+        ob_start();
+        $this->runAdhocTasks(score_calibration_sample::class);
+        ob_end_clean();
+
+        $this->assertSame('scored', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $id]));
+        $usage = $DB->get_records('presenterai_aiusage');
+        $this->assertCount(1, $usage);
+        $this->assertSame((int) $this->teacher->id, (int) reset($usage)->userid);
+        $this->assertSame((int) $this->teacher->id, (int) $client->calls[0][2]['userid']);
+    }
+
+    /**
+     * The acting user's rate limit is the one that counts.
+     *
+     * @return void
+     */
+    public function test_scoring_counts_against_the_acting_users_limit(): void {
+        global $DB;
+        rate_limiter::set_test_now(1900000000);
+        $other = $this->getDataGenerator()->create_and_enrol($this->course, 'editingteacher');
+        for ($i = 0; $i < rate_limiter::CALSCORE_MAX; $i++) {
+            rate_limiter::hit('calscore', (int) $other->id, rate_limiter::CALSCORE_MAX, rate_limiter::CALSCORE_WINDOW);
+        }
+        $id = $this->generated_sample();
+
+        ob_start();
+        calibration_samples::score($id, true, 0, (int) $other->id);
+        ob_end_clean();
+        $this->assertSame('pending', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $id]));
+
+        calibration_samples::score($id);
+        $this->assertSame('scored', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $id]));
+    }
+
+    /**
+     * When neither the acting user nor the creator may use the AI, the sample fails with no call; when only
+     * the acting user can't, the creator is used.
+     *
+     * @return void
+     */
+    public function test_scoring_falls_back_to_the_creator_and_fails_when_neither_may(): void {
+        global $DB;
+        $outsider = $this->getDataGenerator()->create_user();
+        $client = scorer_test::fake_client([$this->default_answer()]);
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
+        $id = $this->generated_sample();
+
+        calibration_samples::score($id, true, 0, (int) $outsider->id);
+        $this->assertSame('scored', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $id]));
+        $this->assertSame((int) $this->teacher->id, (int) $DB->get_field('presenterai_aiusage', 'userid', []));
+
+        $DB->delete_records('presenterai_aiusage');
+        $blocked = $this->generated_sample((int) $outsider->id);
+        calibration_samples::score($blocked, true, 0, (int) $outsider->id);
+        $this->assertSame('failed', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $blocked]));
+        $this->assertCount(1, $client->calls);
+    }
+
+    /**
+     * A written sample on an activity with topics is scored with the topic it was written on.
+     *
+     * @return void
+     */
+    public function test_generated_sample_is_scored_with_the_topic_it_was_written_on(): void {
+        $this->gen->create_topic(['presenteraiid' => $this->instance->id, 'title' => 'Tidal power at scale']);
+        $this->gen->create_topic(['presenteraiid' => $this->instance->id, 'title' => 'Rooftop solar']);
+        $client = scorer_test::fake_client([$this->default_answer()]);
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
+        $id = $this->generated_sample();
+
+        calibration_samples::score($id);
+
+        $prompt = $client->calls[0][0] . $client->calls[0][1];
+        $this->assertStringContainsString('Tidal power at scale', $prompt);
+        $this->assertStringNotContainsString('Rooftop solar', $prompt);
+        $written = \mod_presenterai\local\calibration_generator::prompt($this->instance, $this->ctx, 'weak')['user'];
+        $this->assertStringContainsString('Tidal power at scale', $written);
     }
 
     /**
@@ -387,8 +482,9 @@ final class calibration_samples_test extends \advanced_testcase {
         for ($i = 0; $i < rate_limiter::CALSCORE_MAX; $i++) {
             rate_limiter::hit('calscore', (int) $this->teacher->id, rate_limiter::CALSCORE_MAX, rate_limiter::CALSCORE_WINDOW);
         }
-        $id = $this->generated_sample();
-        calibration_samples::queue_scoring($id);
+        $outsider = $this->getDataGenerator()->create_user();
+        $id = $this->generated_sample((int) $outsider->id);
+        calibration_samples::queue_scoring($id, (int) $this->teacher->id);
 
         ob_start();
         $this->runAdhocTasks(score_calibration_sample::class);
@@ -398,10 +494,12 @@ final class calibration_samples_test extends \advanced_testcase {
         $tasks = \core\task\manager::get_adhoc_tasks(score_calibration_sample::class);
         $this->assertCount(1, $tasks);
         $this->assertSame(1, (int) reset($tasks)->get_custom_data()->deferrals);
+        // The acting user survives the requeue, so the next run is checked and limited as them.
+        $this->assertSame((int) $this->teacher->id, (int) reset($tasks)->get_custom_data()->userid);
 
         // At the cap the sample is failed instead of queued again.
         ob_start();
-        calibration_samples::score($id, true, \mod_presenterai\local\scorer::MAX_DEFERRALS);
+        calibration_samples::score($id, true, \mod_presenterai\local\scorer::MAX_DEFERRALS, (int) $this->teacher->id);
         ob_end_clean();
         $this->assertSame('failed', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $id]));
     }
@@ -612,22 +710,89 @@ final class calibration_samples_test extends \advanced_testcase {
     }
 
     /**
-     * Rescoring queues every usable sample once and sets it pending.
+     * Scoring stores the rubric hash it was scored under.
      *
      * @return void
      */
-    public function test_rescore_all_queues_usable_samples(): void {
+    public function test_scoring_records_the_rubric_hash(): void {
         global $DB;
-        $good = $this->generated_sample();
-        $DB->set_field('presenterai_calsample', 'aistatus', 'scored', ['id' => $good]);
+        $id = $this->generated_sample();
+
+        calibration_samples::score($id);
+
+        $eligible = calibration::eligible(rubric_manager::resolve($this->instance, $this->ctx)['criteria'], $this->instance);
+        $this->assertSame(
+            calibration::rubric_hash($eligible, $this->instance),
+            $DB->get_field('presenterai_calsample', 'rubrichash', ['id' => $id])
+        );
+    }
+
+    /**
+     * Mark a sample scored, under the current rubric and model unless told otherwise.
+     *
+     * @param int $id The sample.
+     * @param array $fields Overrides.
+     * @return void
+     */
+    private function set_scored(int $id, array $fields = []): void {
+        global $DB;
+        $eligible = calibration::eligible(rubric_manager::resolve($this->instance, $this->ctx)['criteria'], $this->instance);
+        $DB->update_record('presenterai_calsample', (object) ($fields + [
+            'id' => $id,
+            'aistatus' => 'scored',
+            'aiscores' => '[]',
+            'airoute' => 'openai',
+            'aimodel' => 'fake-model',
+            'rubrichash' => calibration::rubric_hash($eligible, $this->instance),
+        ]));
+    }
+
+    /**
+     * Rescoring queues the stale and failed samples it can score, as the acting user, and nothing else.
+     *
+     * @return void
+     */
+    public function test_rescore_all_requeues_stale_and_failed_samples_only(): void {
+        global $DB;
+        $current = $this->generated_sample();
+        $this->set_scored($current);
+        $oldmodel = $this->generated_sample();
+        $this->set_scored($oldmodel, ['aimodel' => 'old-model']);
+        $oldrubric = $this->generated_sample();
+        $this->set_scored($oldrubric, ['rubrichash' => sha1('another rubric')]);
+        $nohash = $this->generated_sample();
+        $this->set_scored($nohash, ['rubrichash' => null]);
+        $failed = $this->generated_sample();
+        $DB->set_field('presenterai_calsample', 'aistatus', 'failed', ['id' => $failed]);
+        $unwritten = calibration_samples::add_generated_placeholders((int) $this->instance->id, 1, (int) $this->teacher->id)[0];
+        $DB->set_field('presenterai_calsample', 'aistatus', 'failed', ['id' => $unwritten]);
+        $writing = calibration_samples::add_generated_placeholders((int) $this->instance->id, 1, (int) $this->teacher->id)[0];
+        $pending = $this->generated_sample();
         $rec = $this->attempt();
-        calibration_samples::add_attempt($this->instance, (int) $rec->id, (int) $this->teacher->id);
+        $gone = calibration_samples::add_attempt($this->instance, (int) $rec->id, (int) $this->teacher->id);
+        $this->set_scored($gone, ['aimodel' => 'old-model']);
         $DB->set_field('presenterai_recording', 'transcript', '', ['id' => $rec->id]);
         $DB->delete_records('task_adhoc');
 
-        $this->assertSame(1, calibration_samples::rescore_all((int) $this->instance->id));
+        $other = $this->getDataGenerator()->create_and_enrol($this->course, 'editingteacher');
+        $this->assertSame(4, calibration_samples::rescore_all((int) $this->instance->id, (int) $other->id));
 
-        $this->assertSame('pending', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $good]));
-        $this->assertCount(1, \core\task\manager::get_adhoc_tasks(score_calibration_sample::class));
+        $queued = [];
+        foreach (\core\task\manager::get_adhoc_tasks(score_calibration_sample::class) as $task) {
+            $data = $task->get_custom_data();
+            $queued[] = (int) $data->sampleid;
+            $this->assertSame((int) $other->id, (int) $data->userid);
+        }
+        sort($queued);
+        // A pending sample is left alone: it is waiting for its own task.
+        $this->assertSame([$oldmodel, $oldrubric, $nohash, $failed], $queued);
+        $this->assertSame('pending', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $pending]));
+        foreach ([$oldmodel, $oldrubric, $nohash, $failed] as $id) {
+            $this->assertSame('pending', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $id]));
+        }
+        $this->assertSame('scored', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $current]));
+        $this->assertSame('failed', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $unwritten]));
+        $this->assertSame('generating', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $writing]));
+        $this->assertSame('scored', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $gone]));
     }
 }

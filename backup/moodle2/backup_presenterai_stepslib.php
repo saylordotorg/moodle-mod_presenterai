@@ -116,10 +116,10 @@ class backup_presenterai_activity_structure_step extends backup_activity_structu
         $calsamples = new backup_nested_element('calsamples');
         $calsample = new backup_nested_element('calsample', ['id'], [
             'kind', 'recordingid', 'transcript', 'durationseconds', 'aiscores', 'aistatus', 'airoute', 'aimodel',
-            'createdby', 'timecreated',
+            'rubrichash', 'createdby', 'timecreated',
         ]);
         $calmarks = new backup_nested_element('calmarks');
-        $calmark = new backup_nested_element('calmark', ['id'], ['sampleid', 'userid', 'scores', 'comment', 'timemodified']);
+        $calmark = new backup_nested_element('calmark', ['id'], ['sampleid', 'userid', 'scores', 'ratercomment', 'timemodified']);
 
         $presenterai->add_child($topics);
         $topics->add_child($topic);
@@ -134,8 +134,11 @@ class backup_presenterai_activity_structure_step extends backup_activity_structu
         $calibrations->add_child($calibration);
         $presenterai->add_child($calsamples);
         $calsamples->add_child($calsample);
-        $calsample->add_child($calmarks);
-        $calmarks->add_child($calmark);
+        if ($userinfo) {
+            // Without user data there is no calmarks element at all, not even an empty one.
+            $calsample->add_child($calmarks);
+            $calmarks->add_child($calmark);
+        }
 
         $presenterai->set_source_table('presenterai', ['id' => backup::VAR_ACTIVITYID]);
         // Topics are the teacher's configuration, not user data, so they are
@@ -183,7 +186,7 @@ class backup_presenterai_activity_structure_step extends backup_activity_structu
             );
             $calsample->set_source_sql(
                 "SELECT id, kind, recordingid, transcript, durationseconds, aiscores, aistatus, airoute, aimodel,
-                        0 AS createdby, timecreated
+                        rubrichash, 0 AS createdby, timecreated
                    FROM {presenterai_calsample} WHERE presenteraiid = ? AND kind = 'generated' ORDER BY id",
                 [backup::VAR_PARENTID]
             );

@@ -22,6 +22,7 @@ use mod_presenterai\local\audio_criteria;
 use mod_presenterai\local\calibration;
 use mod_presenterai\local\calibration_report;
 use mod_presenterai\local\calibration_samples;
+use mod_presenterai\local\rubric_manager;
 
 defined('MOODLE_INTERNAL') || die();
 
@@ -120,6 +121,7 @@ final class calibration_report_test extends \advanced_testcase {
     private function sample(array $entries, array $raters, array $fields = []): int {
         global $DB;
         $model = calibration::current_model();
+        $eligible = calibration::eligible(rubric_manager::resolve($this->instance, $this->ctx)['criteria'], $this->instance);
         $id = $DB->insert_record('presenterai_calsample', (object) ($fields + [
             'presenteraiid' => $this->instance->id,
             'kind' => calibration_samples::KIND_GENERATED,
@@ -129,6 +131,7 @@ final class calibration_report_test extends \advanced_testcase {
             'aistatus' => calibration_samples::STATUS_SCORED,
             'airoute' => $model['route'],
             'aimodel' => $model['model'],
+            'rubrichash' => calibration::rubric_hash($eligible, $this->instance),
             'createdby' => $this->teacher->id,
             'timecreated' => time(),
         ]));
@@ -434,6 +437,30 @@ final class calibration_report_test extends \advanced_testcase {
     }
 
     /**
+     * Samples scored under another rubric hash, or none, are stale exactly like another model's.
+     *
+     * @return void
+     */
+    public function test_samples_scored_under_another_rubric_are_stale(): void {
+        $ai = [self::entry('Introduction', 4)];
+        $this->sample($ai, [['introduction' => 4]]);
+        $this->sample($ai, [['introduction' => 2]], ['rubrichash' => sha1('an older rubric')]);
+        $this->sample($ai, [['introduction' => 2]], ['rubrichash' => null]);
+        $this->sample($ai, [], ['rubrichash' => null]);
+
+        $report = calibration_report::build($this->instance, $this->ctx);
+        $this->assertSame(1, $report['samples']);
+        $this->assertSame(2, $report['stale']);
+        $this->assertSame(1, self::row($report, 'introduction')['n']);
+
+        // Editing the scoring guidance makes every sample stale.
+        $this->instance->scoringguidance = 'Mark the opening hard.';
+        $report = calibration_report::build($this->instance, $this->ctx);
+        $this->assertSame(0, $report['samples']);
+        $this->assertSame(3, $report['stale']);
+    }
+
+    /**
      * Samples still being written or scored are counted as pending, and nothing else is.
      *
      * @return void
@@ -486,6 +513,10 @@ final class calibration_report_test extends \advanced_testcase {
         // leaves the 199 rater-3 samples wrong by 1 (the other 201 get 0): 199 / 400 = 0.4975 -> 0.50.
         $now = time();
         $model = calibration::current_model();
+        $hash = calibration::rubric_hash(
+            calibration::eligible(rubric_manager::resolve($this->instance, $this->ctx)['criteria'], $this->instance),
+            $this->instance
+        );
         for ($i = 0; $i < 400; $i++) {
             $id = $DB->insert_record('presenterai_calsample', (object) [
                 'presenteraiid' => $this->instance->id,
@@ -496,6 +527,7 @@ final class calibration_report_test extends \advanced_testcase {
                 'aistatus' => calibration_samples::STATUS_SCORED,
                 'airoute' => $model['route'],
                 'aimodel' => $model['model'],
+                'rubrichash' => $hash,
                 'createdby' => $this->teacher->id,
                 'timecreated' => $now,
             ]);

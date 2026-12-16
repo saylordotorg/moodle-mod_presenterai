@@ -37,7 +37,7 @@ class calibration_samples {
     /** @var string A sample taken from a real attempt. */
     public const KIND_ATTEMPT = 'attempt';
 
-    /** @var int The most generated samples an activity can hold at once. */
+    /** @var int The most generated samples one run asks for. */
     public const MAX_GENERATED = 20;
 
     /** @var int How many generated samples are asked for by default. */
@@ -52,7 +52,7 @@ class calibration_samples {
     /** @var string The AI's scores are stored. */
     public const STATUS_SCORED = 'scored';
 
-    /** @var string Scoring failed. */
+    /** @var string Writing or scoring failed. */
     public const STATUS_FAILED = 'failed';
 
     /**
@@ -120,7 +120,7 @@ class calibration_samples {
             'createdby' => $userid,
             'timecreated' => time(),
         ]);
-        self::queue_scoring($id);
+        self::queue_scoring($id, $userid);
         return $id;
     }
 
@@ -179,7 +179,7 @@ class calibration_samples {
      * @param int $userid The instructor.
      * @param array $scores Normalised criterion name => level. Names that can't be calibrated, and
      *     levels outside 1 to the criterion's maximum, are dropped.
-     * @param string $comment An optional note.
+     * @param string $comment An optional note, stored as ratercomment.
      * @return void
      * @throws \invalid_parameter_exception When the sample is not this activity's.
      */
@@ -192,23 +192,12 @@ class calibration_samples {
         $ctx = \context_module::instance($cm->id);
         $eligible = calibration::eligible(rubric_manager::resolve($instance, $ctx)['criteria'], $instance);
 
-        $kept = [];
-        foreach ($scores as $name => $level) {
-            $name = (string) $name;
-            if (!isset($eligible[$name]) || !is_numeric($level) || (int) $level != $level) {
-                continue;
-            }
-            $level = (int) $level;
-            if ($level < 1 || $level > max(1, (int) ($eligible[$name]['max_score'] ?? 0))) {
-                continue;
-            }
-            $kept[$name] = $level;
-        }
+        $kept = self::valid_levels($scores, $eligible);
 
         $row = $DB->get_record('presenterai_calmark', ['sampleid' => $sampleid, 'userid' => $userid]);
         if ($row) {
             $row->scores = json_encode($kept);
-            $row->comment = $comment === '' ? null : $comment;
+            $row->ratercomment = $comment === '' ? null : $comment;
             $row->timemodified = time();
             $DB->update_record('presenterai_calmark', $row);
             return;
@@ -217,7 +206,7 @@ class calibration_samples {
             'sampleid' => $sampleid,
             'userid' => $userid,
             'scores' => json_encode($kept),
-            'comment' => $comment === '' ? null : $comment,
+            'ratercomment' => $comment === '' ? null : $comment,
             'timemodified' => time(),
         ]);
     }
@@ -242,6 +231,74 @@ class calibration_samples {
             $out[(int) $row->sampleid][] = $row;
         }
         return $out;
+    }
+
+    /**
+     * Whether a value is a whole level from 1 to the maximum.
+     *
+     * @param mixed $value The value.
+     * @param int $max The criterion's top level.
+     * @return bool
+     */
+    public static function is_level(mixed $value, int $max): bool {
+        return is_numeric($value) && (int) $value == $value && $value >= 1 && $value <= $max;
+    }
+
+    /**
+     * The levels in a mark that count: whole numbers from 1 to the maximum, for criteria eligible now.
+     *
+     * The one rule for "this rater scored this criterion on this sample": the comparison counts these
+     * levels, the page shows the AI's level for exactly these criteria, and a mark with none of them
+     * doesn't count as having scored the sample.
+     *
+     * @param array $levels Normalised criterion name => level, as a mark stores them.
+     * @param array $eligible normalised name => eligible criterion, as calibration::eligible() returns.
+     * @return int[] normalised name => level.
+     */
+    public static function valid_levels(array $levels, array $eligible): array {
+        $out = [];
+        foreach ($levels as $name => $level) {
+            $name = (string) $name;
+            if (isset($eligible[$name]) && self::is_level($level, max(1, (int) ($eligible[$name]['max_score'] ?? 0)))) {
+                $out[$name] = (int) $level;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * How many raters have a level that counts on a sample.
+     *
+     * @param int $sampleid The sample.
+     * @param array $eligible normalised name => eligible criterion.
+     * @return int
+     */
+    public static function rater_count(int $sampleid, array $eligible): int {
+        $count = 0;
+        foreach (self::marks([$sampleid])[$sampleid] ?? [] as $mark) {
+            if (self::valid_levels($mark->levels, $eligible) !== []) {
+                $count++;
+            }
+        }
+        return $count;
+    }
+
+    /**
+     * Whether a scored sample was scored under the current scoring prompt and model.
+     *
+     * A sample scored before the rubric, the activity's scoring settings or the model changed is stale.
+     * A sample with no hash (scored before hashes were kept) is stale too.
+     *
+     * @param \stdClass $sample The sample row.
+     * @param string[] $model calibration::current_model().
+     * @param string $hash calibration::rubric_hash() now.
+     * @return bool
+     */
+    public static function is_current(\stdClass $sample, array $model, string $hash): bool {
+        return (string) $sample->airoute === $model['route']
+            && (string) $sample->aimodel === $model['model']
+            && !empty($sample->rubrichash)
+            && hash_equals((string) $sample->rubrichash, $hash);
     }
 
     /**
@@ -318,50 +375,84 @@ class calibration_samples {
      * Queue scoring for a sample.
      *
      * @param int $sampleid The sample.
+     * @param int $userid The user whose action queued it, whom the scoring runs as; 0 for the sample's creator.
      * @param int $runat When to run, a timestamp; 0 for as soon as possible.
      * @param int $deferrals How many times a rate limit has already deferred this sample.
      * @return void
      */
-    public static function queue_scoring(int $sampleid, int $runat = 0, int $deferrals = 0): void {
-        \mod_presenterai\task\score_calibration_sample::queue($sampleid, $runat, $deferrals);
+    public static function queue_scoring(int $sampleid, int $userid = 0, int $runat = 0, int $deferrals = 0): void {
+        \mod_presenterai\task\score_calibration_sample::queue($sampleid, $userid, $runat, $deferrals);
     }
 
     /**
-     * Score every usable sample again, for example after the rubric or the model changed.
+     * The samples "Score the samples again" would queue.
      *
-     * Samples still being written are left alone: they have no text to score yet.
+     * A usable sample that is scored but stale (is_current()), or that failed and has text to score. Not a
+     * sample scored under the current rubric and model, one still being written or waiting for its task,
+     * a real attempt whose recording or transcript is gone, or a written sample that failed before it had
+     * any text (it can only be deleted).
      *
-     * @param int $presenteraiid The activity.
-     * @return int How many samples were queued.
+     * @param \stdClass $instance The presenterai row.
+     * @param \context $ctx The activity's context.
+     * @return int[] Sample ids.
      */
-    public static function rescore_all(int $presenteraiid): int {
-        global $DB;
-
-        $count = 0;
-        foreach (self::list($presenteraiid) as $sample) {
-            if (!$sample->usable || $sample->aistatus === self::STATUS_GENERATING) {
+    public static function rescorable(\stdClass $instance, \context $ctx): array {
+        $model = calibration::current_model();
+        $hash = calibration::rubric_hash(
+            calibration::eligible(rubric_manager::resolve($instance, $ctx)['criteria'], $instance),
+            $instance
+        );
+        $out = [];
+        foreach (self::list((int) $instance->id) as $sample) {
+            if (!$sample->usable) {
                 continue;
             }
-            $DB->set_field('presenterai_calsample', 'aistatus', self::STATUS_PENDING, ['id' => $sample->id]);
-            self::queue_scoring((int) $sample->id);
-            $count++;
+            $stale = $sample->aistatus === self::STATUS_SCORED && !self::is_current($sample, $model, $hash);
+            $failed = $sample->aistatus === self::STATUS_FAILED
+                && ($sample->kind === self::KIND_ATTEMPT || trim((string) $sample->transcript) !== '');
+            if ($stale || $failed) {
+                $out[] = (int) $sample->id;
+            }
         }
-        return $count;
+        return $out;
+    }
+
+    /**
+     * Score the stale and failed samples again (rescorable()), for example after the rubric or the model changed.
+     *
+     * @param int $presenteraiid The activity.
+     * @param int $userid The user asking, whom the scoring runs as.
+     * @return int How many samples were queued.
+     */
+    public static function rescore_all(int $presenteraiid, int $userid): int {
+        global $DB;
+
+        $instance = $DB->get_record('presenterai', ['id' => $presenteraiid], '*', MUST_EXIST);
+        $cm = get_coursemodule_from_instance('presenterai', $instance->id, 0, false, MUST_EXIST);
+        $ids = self::rescorable($instance, \context_module::instance($cm->id));
+        foreach ($ids as $id) {
+            $DB->set_field('presenterai_calsample', 'aistatus', self::STATUS_PENDING, ['id' => $id]);
+            self::queue_scoring($id, $userid);
+        }
+        return count($ids);
     }
 
     /**
      * Score one sample with the production scoring path and store the AI's criteria on it.
      *
      * Quiet when the sample, its activity or its module is gone. It never writes a score row and
-     * never applies the active calibration.
+     * never applies the active calibration. It runs as the acting user: their right to use the AI,
+     * their rate limit and their usage row; the sample's creator when no acting user is given or the
+     * acting user may not use the AI. It fails only when neither may.
      *
      * @param int $sampleid The sample.
      * @param bool $mayretry Whether a transient failure is thrown for the task to retry; false fails the sample.
      * @param int $deferrals How many times a rate limit has already deferred this sample.
+     * @param int $userid The user whose action queued the scoring; 0 for none.
      * @return void
      * @throws ai_exception A transient failure while retries remain.
      */
-    public static function score(int $sampleid, bool $mayretry = true, int $deferrals = 0): void {
+    public static function score(int $sampleid, bool $mayretry = true, int $deferrals = 0, int $userid = 0): void {
         global $DB;
 
         $sample = $DB->get_record('presenterai_calsample', ['id' => $sampleid]);
@@ -375,11 +466,14 @@ class calibration_samples {
         }
         $ctx = \context_module::instance($cm->id);
 
-        if (
-            !has_capability('mod/presenterai:useai', $ctx, (int) $sample->createdby)
-            || !route_resolver::ai_ready()
-            || !calibration::available()
-        ) {
+        $runas = 0;
+        foreach (array_unique(array_filter([$userid, (int) $sample->createdby])) as $candidate) {
+            if (has_capability('mod/presenterai:useai', $ctx, $candidate)) {
+                $runas = (int) $candidate;
+                break;
+            }
+        }
+        if ($runas === 0 || !route_resolver::ai_ready() || !calibration::available()) {
             self::set_status($sample, self::STATUS_FAILED);
             return;
         }
@@ -408,14 +502,14 @@ class calibration_samples {
                 'prompted' => $prompted,
                 'transcript' => $transcript,
                 'prompt' => [
-                    'topictitle' => $rec ? scorer::topic_title($rec) : '',
+                    'topictitle' => $rec ? scorer::topic_title($rec) : calibration_generator::sample_topic($instance),
                     'durationseconds' => (int) $sample->durationseconds,
                     'slides' => '',
                     'visualblock' => '',
                     'wantsummary' => false,
                     'previous' => null,
                 ],
-                'userid' => (int) $sample->createdby,
+                'userid' => $runas,
                 'recordingid' => $rec ? (int) $rec->id : 0,
                 'bucket' => 'calscore',
                 'bucketmax' => rate_limiter::CALSCORE_MAX,
@@ -429,7 +523,7 @@ class calibration_samples {
                     $rec,
                     $instance,
                     $transcript,
-                    (int) $sample->createdby
+                    $runas
                 );
             }
             $model = calibration::current_model();
@@ -438,13 +532,14 @@ class calibration_samples {
                 'aiscores' => json_encode(array_values($criteria)),
                 'airoute' => $model['route'],
                 'aimodel' => $model['model'],
+                'rubrichash' => calibration::rubric_hash($prompted, $instance),
                 'aistatus' => self::STATUS_SCORED,
             ]);
         } catch (ai_exception $e) {
             if ($e->reason === ai_exception::RATE_LIMITED && $deferrals < scorer::MAX_DEFERRALS) {
                 // The running task's own row would suppress an identical one, so the deferral count
                 // goes into the new task's data, and it caps how often this repeats.
-                self::queue_scoring($sampleid, time() + max(60, (int) $e->retryafter), $deferrals + 1);
+                self::queue_scoring($sampleid, $userid, time() + max(60, (int) $e->retryafter), $deferrals + 1);
                 mtrace('PresenterAI calibration: sample ' . $sampleid . ' is rate limited; queued again.');
                 return;
             }
@@ -466,11 +561,18 @@ class calibration_samples {
      * The attempts this user may take as samples: this activity's, scored, with a transcript, not yet
      * a sample, and made by a learner the user sees in the active group.
      *
+     * "Sees" is the submissions report's rule (access::visible_learner_ids()), applied in SQL: the active,
+     * enrolled users who may submit, in the active group, joined to the recordings, so no list of every
+     * learner is built however large the course. A viewer in separate groups who is in no group, without
+     * moodle/site:accessallgroups, sees nobody.
+     *
      * @param \stdClass $instance The presenterai row.
      * @param \cm_info $cm The course module.
      * @param \context_module $ctx The activity's context.
      * @param int $userid The user.
      * @param int $groupid The active group, 0 for all.
+     * @param int $limit The most to return, newest first; 0 for all.
+     * @param int[] $onlyids When not empty, only these recordings are considered (to check submitted ids).
      * @return \stdClass[] Recording rows (id, userid, attemptnumber, timecreated) keyed by id, newest first;
      *     empty without mod/presenterai:viewallattempts.
      */
@@ -479,25 +581,37 @@ class calibration_samples {
         \cm_info $cm,
         \context_module $ctx,
         int $userid,
-        int $groupid
+        int $groupid,
+        int $limit = 0,
+        array $onlyids = []
     ): array {
         global $DB;
 
         if (!has_capability('mod/presenterai:viewallattempts', $ctx, $userid)) {
             return [];
         }
-        $learners = access::visible_learner_ids($cm, $ctx, $groupid);
-        if (empty($learners)) {
+        if (
+            $groupid <= 0
+            && (int) groups_get_activity_groupmode($cm) === SEPARATEGROUPS
+            && !has_capability('moodle/site:accessallgroups', $ctx, $userid)
+        ) {
             return [];
         }
-        [$insql, $params] = $DB->get_in_or_equal($learners, SQL_PARAMS_NAMED, 'u');
+        [$enrolsql, $params] = get_enrolled_sql($ctx, 'mod/presenterai:submit', max(0, $groupid), true);
         $params['p'] = (int) $instance->id;
         $params['ps'] = (int) $instance->id;
+        $idsql = '';
+        if (!empty($onlyids)) {
+            [$insql, $inparams] = $DB->get_in_or_equal(array_map('intval', $onlyids), SQL_PARAMS_NAMED, 'pick');
+            $idsql = "AND r.id {$insql}";
+            $params += $inparams;
+        }
         $notempty = $DB->sql_isnotempty('presenterai_recording', 'r.transcript', true, true);
         $sql = "SELECT r.id, r.userid, r.attemptnumber, r.timecreated
                   FROM {presenterai_recording} r
+                  JOIN ({$enrolsql}) eu ON eu.id = r.userid
                  WHERE r.presenteraiid = :p
-                   AND r.userid $insql
+                       {$idsql}
                    AND r.transcript IS NOT NULL AND $notempty
                    AND EXISTS (SELECT 1 FROM {presenterai_score} s WHERE s.recordingid = r.id)
                    AND NOT EXISTS (
@@ -505,7 +619,7 @@ class calibration_samples {
                    )
               ORDER BY r.timecreated DESC, r.id DESC";
         $out = [];
-        foreach ($DB->get_records_sql($sql, $params) as $rec) {
+        foreach ($DB->get_records_sql($sql, $params, 0, max(0, $limit)) as $rec) {
             $out[(int) $rec->id] = $rec;
         }
         return $out;

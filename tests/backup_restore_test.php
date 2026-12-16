@@ -235,9 +235,10 @@ final class backup_restore_test extends \advanced_testcase {
      *
      * @param \stdClass $course The course to back up.
      * @param bool $othersite Pretend the backup came from another site, by changing its site hash.
+     * @param bool $activityuserinfo False to restore the users but not this activity's user data.
      * @return int The new course id.
      */
-    private function backup_and_restore_with_users(\stdClass $course, bool $othersite = false): int {
+    private function backup_and_restore_with_users(\stdClass $course, bool $othersite = false, bool $activityuserinfo = true): int {
         global $CFG, $USER;
 
         $CFG->backup_file_logger_level = backup::LOG_NONE;
@@ -278,6 +279,14 @@ final class backup_restore_test extends \advanced_testcase {
             backup::TARGET_NEW_COURSE
         );
         $rc->get_plan()->get_setting('users')->set_value(true);
+        if (!$activityuserinfo) {
+            // Users come back with the course, but this activity's user data doesn't.
+            foreach ($rc->get_plan()->get_settings() as $name => $setting) {
+                if (str_starts_with($name, 'presenterai_') && str_ends_with($name, '_userinfo')) {
+                    $setting->set_value(false);
+                }
+            }
+        }
         $rc->execute_precheck();
         $this->assertArrayNotHasKey('errors', $rc->get_precheck_results());
         $rc->execute_plan();
@@ -870,17 +879,18 @@ final class backup_restore_test extends \advanced_testcase {
      * @param \context_module $context Its context.
      * @param \stdClass $teacher The instructor.
      * @param \stdClass $fsrec Alice's finished attempt.
-     * @return array [oldcalibrationid, activecalibrationid, generatedsampleid, attemptsampleid, uploadingsampleid]
+     * @return array [oldcalibrationid, activecalibrationid, generatedsampleid, attemptsampleid, uploadingsampleid,
+     *     pendingsampleid, writingsampleid]
      */
     private function calibration_rows(\stdClass $instance, \context_module $context, \stdClass $teacher, \stdClass $fsrec): array {
         global $DB;
 
         route_resolver::reset_test_doubles();
         route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, scorer_test::fake_client([]));
-        $first = calibration::save($instance, $context, ['clarity' => [5 => 3]], ['n' => 1], (int) $teacher->id);
+        $first = calibration::save($instance, $context, ['clarity' => [4 => 3]], ['n' => 1], (int) $teacher->id);
         $second = calibration::save($instance, $context, ['clarity' => [5 => 4]], ['n' => 2], (int) $teacher->id);
 
-        $sample = function (string $kind, ?int $recordingid) use ($instance, $teacher, $DB): int {
+        $sample = function (string $kind, ?int $recordingid, string $status = 'scored') use ($instance, $teacher, $DB): int {
             return (int) $DB->insert_record('presenterai_calsample', (object) [
                 'presenteraiid' => $instance->id,
                 'kind' => $kind,
@@ -888,9 +898,10 @@ final class backup_restore_test extends \advanced_testcase {
                 'transcript' => $kind === 'generated' ? 'A made up talk.' : null,
                 'durationseconds' => 60,
                 'aiscores' => '[]',
-                'aistatus' => 'scored',
+                'aistatus' => $status,
                 'airoute' => 'claude',
                 'aimodel' => 'a-model',
+                'rubrichash' => sha1('the rubric it was scored under'),
                 'createdby' => $teacher->id,
                 'timecreated' => time(),
             ]);
@@ -899,16 +910,18 @@ final class backup_restore_test extends \advanced_testcase {
         $generated = $sample('generated', null);
         $attempt = $sample('attempt', (int) $fsrec->id);
         $gone = $sample('attempt', (int) $uploading->id);
+        $pending = $sample('generated', null, 'pending');
+        $writing = $sample('generated', null, 'generating');
         foreach ([$generated, $attempt, $gone] as $sampleid) {
             $DB->insert_record('presenterai_calmark', (object) [
                 'sampleid' => $sampleid,
                 'userid' => $teacher->id,
                 'scores' => '{"clarity":4}',
-                'comment' => 'Mark ' . $sampleid,
+                'ratercomment' => 'Mark ' . $sampleid,
                 'timemodified' => time(),
             ]);
         }
-        return [$first, $second, $generated, $attempt, $gone];
+        return [$first, $second, $generated, $attempt, $gone, $pending, $writing];
     }
 
     /**
@@ -935,17 +948,134 @@ final class backup_restore_test extends \advanced_testcase {
         $cal = reset($cals);
         $this->assertSame(1, (int) $cal->active);
         $this->assertSame(0, (int) $cal->appliedby);
-        $this->assertSame('{"n":2}', $cal->stats);
+        $stats = json_decode($cal->stats, true);
+        $this->assertSame(2, $stats['n']);
+        $this->assertSame(['route' => '', 'model' => ''], $stats[calibration::STATS_AUDIO]);
         $state = calibration::state($restored, $newcontext);
         $this->assertTrue($state['applies'], 'The restored calibration does not apply in the copy: ' . $state['reason']);
 
-        $samples = $DB->get_records('presenterai_calsample', ['presenteraiid' => $restored->id]);
-        $this->assertCount(1, $samples);
-        $sample = reset($samples);
+        // The sample still being written is dropped; the one waiting to be scored comes back failed, with
+        // nothing queued, for "Score the samples again" to pick up.
+        $samples = $DB->get_records('presenterai_calsample', ['presenteraiid' => $restored->id], 'id');
+        $this->assertCount(2, $samples);
+        [$sample, $waiting] = array_values($samples);
         $this->assertSame('generated', $sample->kind);
+        $this->assertSame('scored', $sample->aistatus);
         $this->assertSame('A made up talk.', $sample->transcript);
+        $this->assertSame(sha1('the rubric it was scored under'), $sample->rubrichash);
         $this->assertSame(0, (int) $sample->createdby);
         $this->assertSame(0, $DB->count_records('presenterai_calmark', ['sampleid' => $sample->id]));
+        $this->assertSame('failed', $waiting->aistatus);
+        $this->assertCount(0, \core\task\manager::get_adhoc_tasks(\mod_presenterai\task\score_calibration_sample::class));
+        $this->assertContains(
+            (int) $waiting->id,
+            \mod_presenterai\local\calibration_samples::rescorable($restored, $newcontext)
+        );
+    }
+
+    /**
+     * A backup without user data holds no mark, no attempt sample and no user id from the calibration.
+     *
+     * @return void
+     */
+    public function test_backup_without_user_data_holds_no_calibration_user_data(): void {
+        global $CFG, $USER;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $CFG->backup_file_logger_level = backup::LOG_NONE;
+
+        [$course, $instance, $context, , , $teacher, , , $fsrec] = $this->course_with_learner_work();
+        $this->calibration_rows($instance, $context, $teacher, $fsrec);
+
+        $bc = new backup_controller(
+            backup::TYPE_1COURSE,
+            $course->id,
+            backup::FORMAT_MOODLE,
+            backup::INTERACTIVE_NO,
+            backup::MODE_IMPORT,
+            $USER->id
+        );
+        $backupid = $bc->get_backupid();
+        $bc->execute_plan();
+        $bc->destroy();
+
+        $file = make_backup_temp_directory($backupid) . '/activities/presenterai_' . $instance->cmid . '/presenterai.xml';
+        $this->assertFileExists($file);
+        $xml = file_get_contents($file);
+        $this->assertStringContainsString('<calsample ', $xml);
+        $this->assertStringNotContainsString('<calmark', $xml);
+        $this->assertStringNotContainsString('<kind>attempt</kind>', $xml);
+        preg_match_all('~<(createdby|appliedby)>([^<]*)</\1>~', $xml, $ids);
+        $this->assertNotEmpty($ids[2]);
+        $this->assertSame(['0'], array_values(array_unique($ids[2])));
+    }
+
+    /**
+     * Restoring with the users but not this activity's user data leaves createdby and appliedby at 0.
+     *
+     * @return void
+     */
+    public function test_restore_without_activity_user_data_drops_calibration_user_ids(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        [$course, $instance, $context, , , $teacher, , , $fsrec] = $this->course_with_learner_work();
+        $this->calibration_rows($instance, $context, $teacher, $fsrec);
+
+        $newcourseid = $this->backup_and_restore_with_users($course, false, false);
+
+        $restored = $DB->get_record('presenterai', ['course' => $newcourseid], '*', MUST_EXIST);
+        $this->assertTrue($DB->record_exists('user_enrolments', ['userid' => $teacher->id]));
+        $cal = $DB->get_record('presenterai_calibration', ['presenteraiid' => $restored->id], '*', MUST_EXIST);
+        $this->assertSame(0, (int) $cal->appliedby);
+        $samples = $DB->get_records('presenterai_calsample', ['presenteraiid' => $restored->id]);
+        $this->assertNotEmpty($samples);
+        foreach ($samples as $sample) {
+            $this->assertSame('generated', $sample->kind);
+            $this->assertSame(0, (int) $sample->createdby);
+        }
+        $this->assertSame(0, $DB->count_records_select(
+            'presenterai_calmark',
+            'sampleid IN (' . implode(',', array_keys($samples)) . ')'
+        ));
+    }
+
+    /**
+     * A duplicated activity keeps an active calibration that still applies, and its written samples.
+     *
+     * @return void
+     */
+    public function test_duplicate_keeps_an_applying_calibration_and_its_samples(): void {
+        global $CFG, $DB;
+        require_once($CFG->dirroot . '/course/lib.php');
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $CFG->backup_file_logger_level = backup::LOG_NONE;
+
+        [$course, $instance, $context, , , $teacher, , , $fsrec] = $this->course_with_learner_work();
+        [, $activecal] = $this->calibration_rows($instance, $context, $teacher, $fsrec);
+        $this->assertTrue(calibration::state($instance, $context)['applies']);
+
+        $cm = get_coursemodule_from_id('presenterai', $instance->cmid, 0, false, MUST_EXIST);
+        $newcm = duplicate_module($course, $cm);
+        $copy = $DB->get_record('presenterai', ['id' => $newcm->instance], '*', MUST_EXIST);
+        $copyctx = \context_module::instance($newcm->id);
+
+        $state = calibration::state($copy, $copyctx);
+        $this->assertTrue($state['applies'], 'The copy\'s calibration does not apply: ' . $state['reason']);
+        $this->assertNotSame($activecal, (int) $state['row']->id);
+        $out = calibration::apply_to_criteria([
+            ['name' => 'Clarity', 'score' => 5, 'max_score' => 5, 'feedback' => '', 'assessed' => true],
+        ], $copy, $copyctx);
+        $this->assertSame(4, $out[0]['score']);
+        $this->assertSame((int) $state['row']->id, $out[0]['calibrationid']);
+
+        $samples = $DB->get_records('presenterai_calsample', ['presenteraiid' => $copy->id]);
+        $this->assertNotEmpty($samples);
+        foreach ($samples as $sample) {
+            $this->assertSame('generated', $sample->kind);
+        }
     }
 
     /**
@@ -977,8 +1107,10 @@ final class backup_restore_test extends \advanced_testcase {
         $newcal = $DB->get_record('presenterai_calibration', ['presenteraiid' => $restored->id], '*', MUST_EXIST);
         $this->assertSame((int) $teacher->id, (int) $newcal->appliedby);
 
+        // The generated, the attempt and the waiting samples: not the one being written, nor the one whose
+        // recording is not in the backup.
         $samples = $DB->get_records('presenterai_calsample', ['presenteraiid' => $restored->id], 'id');
-        $this->assertCount(2, $samples, 'The sample of a recording that is not in the backup was restored.');
+        $this->assertCount(3, $samples, 'The sample of a recording that is not in the backup was restored.');
         $newrec = $DB->get_record('presenterai_recording', [
             'presenteraiid' => $restored->id, 'userid' => $fsrec->userid, 'backend' => 'fs',
         ], '*', MUST_EXIST);

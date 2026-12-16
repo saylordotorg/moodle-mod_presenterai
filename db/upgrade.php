@@ -298,6 +298,7 @@ function xmldb_presenterai_upgrade($oldversion) {
             $table->add_field('aistatus', XMLDB_TYPE_CHAR, '12', null, XMLDB_NOTNULL, null, 'pending');
             $table->add_field('airoute', XMLDB_TYPE_CHAR, '20', null, XMLDB_NOTNULL, null, '');
             $table->add_field('aimodel', XMLDB_TYPE_CHAR, '100', null, XMLDB_NOTNULL, null, '');
+            $table->add_field('rubrichash', XMLDB_TYPE_CHAR, '40', null, null, null, null);
             $table->add_field('createdby', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
             $table->add_field('timecreated', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
             $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
@@ -312,7 +313,7 @@ function xmldb_presenterai_upgrade($oldversion) {
             $table->add_field('sampleid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
             $table->add_field('userid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
             $table->add_field('scores', XMLDB_TYPE_TEXT, null, null, XMLDB_NOTNULL, null, null);
-            $table->add_field('comment', XMLDB_TYPE_TEXT, null, null, null, null, null);
+            $table->add_field('ratercomment', XMLDB_TYPE_TEXT, null, null, null, null, null);
             $table->add_field('timemodified', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
             $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
             $table->add_index('sampleuser', XMLDB_INDEX_UNIQUE, ['sampleid', 'userid']);

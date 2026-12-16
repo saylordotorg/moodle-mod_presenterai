@@ -250,14 +250,20 @@ class restore_presenterai_activity_structure_step extends restore_activity_struc
         $oldid = $data->id;
         $data->presenteraiid = $this->get_new_parentid('presenterai');
         $data->rubricid = $this->restored_rubricid((int) ($data->rubricid ?? 0)) ?? 0;
-        $data->appliedby = !empty($data->appliedby) ? ($this->get_mappingid('user', $data->appliedby) ?: 0) : 0;
+        $data->appliedby = $this->restored_userid((int) ($data->appliedby ?? 0));
 
         $newid = $DB->insert_record('presenterai_calibration', $data);
         $this->set_mapping('presenterai_calibration', $oldid, $newid);
     }
 
     /**
-     * Insert one calibration sample. An attempt sample whose recording was not restored is dropped.
+     * Insert one calibration sample.
+     *
+     * An attempt sample whose recording was not restored is dropped, and so is a sample still being written
+     * (its writing task is not restored). Nothing is queued here, because a restore has no acting user to
+     * score as: a sample that was waiting to be scored comes back failed, and a scored one whose route, model
+     * or rubric no longer match shows as stale, so "Score the samples again" on the Calibrate scoring page
+     * picks up both.
      *
      * @param array $data The backed up calsample element.
      * @return void
@@ -267,8 +273,14 @@ class restore_presenterai_activity_structure_step extends restore_activity_struc
 
         $data = (object) $data;
         $oldid = $data->id;
+        if ((string) $data->aistatus === \mod_presenterai\local\calibration_samples::STATUS_GENERATING) {
+            return;
+        }
+        if ((string) $data->aistatus === \mod_presenterai\local\calibration_samples::STATUS_PENDING) {
+            $data->aistatus = \mod_presenterai\local\calibration_samples::STATUS_FAILED;
+        }
         $data->presenteraiid = $this->get_new_parentid('presenterai');
-        $data->createdby = !empty($data->createdby) ? ($this->get_mappingid('user', $data->createdby) ?: 0) : 0;
+        $data->createdby = $this->restored_userid((int) ($data->createdby ?? 0));
         if ((string) $data->kind === 'attempt') {
             $recordingid = !empty($data->recordingid) ? $this->get_mappingid('presenterai_recording', $data->recordingid) : 0;
             if (!$recordingid) {
@@ -282,6 +294,20 @@ class restore_presenterai_activity_structure_step extends restore_activity_struc
 
         $newid = $DB->insert_record('presenterai_calsample', $data);
         $this->set_mapping('presenterai_calsample', $oldid, $newid);
+    }
+
+    /**
+     * A user id from the backup as it should be stored here: the mapped user, or 0 when the restore leaves out
+     * the activity's user data (whatever users the course restore brings) or the user isn't mapped.
+     *
+     * @param int $olduserid The user id in the backup.
+     * @return int
+     */
+    private function restored_userid(int $olduserid): int {
+        if ($olduserid <= 0 || !$this->get_setting_value('userinfo')) {
+            return 0;
+        }
+        return (int) ($this->get_mappingid('user', $olduserid) ?: 0);
     }
 
     /**

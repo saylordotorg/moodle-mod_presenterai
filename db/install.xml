@@ -264,6 +264,7 @@
         <FIELD NAME="aistatus" TYPE="char" LENGTH="12" NOTNULL="true" DEFAULT="pending" SEQUENCE="false" COMMENT="generating, pending, scored or failed."/>
         <FIELD NAME="airoute" TYPE="char" LENGTH="20" NOTNULL="true" DEFAULT="" SEQUENCE="false"/>
         <FIELD NAME="aimodel" TYPE="char" LENGTH="100" NOTNULL="true" DEFAULT="" SEQUENCE="false"/>
+        <FIELD NAME="rubrichash" TYPE="char" LENGTH="40" NOTNULL="false" SEQUENCE="false" COMMENT="calibration::rubric_hash() when the sample was scored."/>
         <FIELD NAME="createdby" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
         <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
       </FIELDS>
@@ -281,7 +282,7 @@
         <FIELD NAME="sampleid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
         <FIELD NAME="userid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
         <FIELD NAME="scores" TYPE="text" NOTNULL="true" SEQUENCE="false" COMMENT="JSON: normalised criterion name to level."/>
-        <FIELD NAME="comment" TYPE="text" NOTNULL="false" SEQUENCE="false"/>
+        <FIELD NAME="ratercomment" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="The rater's optional comment."/>
         <FIELD NAME="timemodified" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
       </FIELDS>
       <KEYS>

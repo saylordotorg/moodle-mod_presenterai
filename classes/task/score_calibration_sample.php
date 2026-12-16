@@ -19,10 +19,11 @@ namespace mod_presenterai\task;
 /**
  * Score one calibration sample with the scoring model, off the web request.
  *
- * Custom data: {sampleid: int}, plus deferrals: int on a task queued again because the
- * rate limiter was refusing it (the running task's own row would suppress an identical
- * one, so the count also keeps the new task distinct). A sample never gets a score row;
- * the work is calibration_samples::score().
+ * Custom data: {sampleid: int}, plus userid: int, the user whose action queued the scoring
+ * and whom it runs as (calibration_samples::score() falls back to the sample's creator), and
+ * deferrals: int on a task queued again because the rate limiter was refusing it (the running
+ * task's own row would suppress an identical one, so the count also keeps the new task
+ * distinct). A sample never gets a score row; the work is calibration_samples::score().
  *
  * @package    mod_presenterai
  * @copyright  2026 Saylor Academy
@@ -35,14 +36,18 @@ class score_calibration_sample extends \core\task\adhoc_task {
      * An identical task already queued isn't queued again.
      *
      * @param int $sampleid The calibration sample id.
+     * @param int $userid The user whose action queued it; 0 for none.
      * @param int $runat When to run, a timestamp; 0 for as soon as possible.
      * @param int $deferrals How many times a rate limit has already deferred this sample.
      * @return void
      */
-    public static function queue(int $sampleid, int $runat = 0, int $deferrals = 0): void {
+    public static function queue(int $sampleid, int $userid = 0, int $runat = 0, int $deferrals = 0): void {
         $task = new self();
         $task->set_component('mod_presenterai');
         $data = ['sampleid' => $sampleid];
+        if ($userid > 0) {
+            $data['userid'] = $userid;
+        }
         if ($deferrals > 0) {
             $data['deferrals'] = $deferrals;
         }
@@ -77,6 +82,11 @@ class score_calibration_sample extends \core\task\adhoc_task {
             return;
         }
         $mayretry = $this->get_fail_delay() < score_recording::RETRY_UNTIL_DELAY;
-        \mod_presenterai\local\calibration_samples::score($sampleid, $mayretry, (int) ($data->deferrals ?? 0));
+        \mod_presenterai\local\calibration_samples::score(
+            $sampleid,
+            $mayretry,
+            (int) ($data->deferrals ?? 0),
+            (int) ($data->userid ?? 0)
+        );
     }
 }
