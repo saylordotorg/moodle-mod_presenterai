@@ -15,6 +15,7 @@ WHAT TEACHERS GET
 - Rubric presets or a custom course rubric, plus speaking levels for English learners.
 - Attempt limits. A failed AI scoring run does not use up an attempt, and a teacher can grade by hand or rescore from the grading page.
 - An optional "review before release" setting (off by default) that holds the AI's score and feedback until a teacher has checked it.
+- A "Calibrate scoring" page (from 0.10.0). A teacher scores sample speeches without seeing the AI's scores, compares them, and can apply an adjustment that moves the AI's future levels on that activity toward theirs. It is off until a teacher applies it, is not available on Moodle core AI, and needs the capability `mod/presenterai:calibrate`.
 - Nothing is assessed from evidence that doesn't exist. If the visual evidence is too weak to judge body language, those criteria are removed from the score and the learner is told why.
 
 AI AND PRIVACY
