@@ -17,7 +17,10 @@
 namespace mod_presenterai\local;
 
 use core\output\notification;
+use mod_presenterai\form\calibration_mark_form;
 use mod_presenterai\local\ai\ai_exception;
+use mod_presenterai\local\ai\rate_limiter;
+use mod_presenterai\output\calibrate_page;
 
 /**
  * The state-changing actions of the "Calibrate scoring" page.
@@ -83,16 +86,19 @@ final class calibration_actions {
     }
 
     /**
-     * The token a criterion's Apply checkbox posts: a hash of its normalised name.
+     * The token a criterion's Apply checkbox posts: a hash of its normalised name and the table shown.
      *
      * A normalised name can hold any character, which no strict PARAM type keeps intact, and an index
      * would point at another criterion if the rubric changed between showing the page and posting it.
+     * The table is in the hash so Apply can tell that the marks changed after the page was shown.
      *
      * @param string $key The normalised criterion name.
+     * @param array $table The adjustment table shown, AI level => reported level.
      * @return string 40 hex characters.
      */
-    public static function key_token(string $key): string {
-        return sha1($key);
+    public static function key_token(string $key, array $table): string {
+        ksort($table);
+        return sha1($key . "\n" . json_encode($table));
     }
 
     /**
@@ -116,8 +122,11 @@ final class calibration_actions {
             $count = calibration_generator::start($instance, $count, $userid);
         } catch (ai_exception $e) {
             if ($e->reason === ai_exception::RATE_LIMITED) {
-                $minutes = max(1, (int) ceil(((int) $e->retryafter) / 60));
-                return [get_string('calibration_ratelimited', 'mod_presenterai', $minutes), notification::NOTIFY_ERROR];
+                return [get_string('calibration_ratelimited', 'mod_presenterai', (object) [
+                    'max' => rate_limiter::CALGENERATE_MAX,
+                    'window' => (int) round(rate_limiter::CALGENERATE_WINDOW / 60),
+                    'wait' => max(1, (int) ceil(((int) $e->retryafter) / 60)),
+                ]), notification::NOTIFY_ERROR];
             }
             return [get_string('calibration_notconfigured', 'mod_presenterai'), notification::NOTIFY_ERROR];
         } catch (\moodle_exception $e) {
@@ -126,7 +135,7 @@ final class calibration_actions {
             }
             throw $e;
         }
-        return [self::counted('calibration_generating', $count), notification::NOTIFY_SUCCESS];
+        return [calibration_samples::counted('calibration_generating', $count), notification::NOTIFY_SUCCESS];
     }
 
     /**
@@ -154,7 +163,7 @@ final class calibration_actions {
         if (!calibration::available()) {
             return self::unavailable();
         }
-        $allowed = self::pickable_attempts($instance, $cm, $ctx, $userid, $groupid);
+        $allowed = calibration_samples::pickable_attempts($instance, $cm, $ctx, $userid, $groupid);
         $added = 0;
         foreach (array_unique(array_map('intval', $recordingids)) as $recordingid) {
             if (!isset($allowed[$recordingid])) {
@@ -171,7 +180,7 @@ final class calibration_actions {
         if ($added === 0) {
             return [get_string('calibration_attemptsnone', 'mod_presenterai'), notification::NOTIFY_INFO];
         }
-        return [self::counted('calibration_attemptsadded', $added), notification::NOTIFY_SUCCESS];
+        return [calibration_samples::counted('calibration_attemptsadded', $added), notification::NOTIFY_SUCCESS];
     }
 
     /**
@@ -216,13 +225,14 @@ final class calibration_actions {
             return self::unavailable();
         }
         $count = calibration_samples::rescore_all((int) $instance->id);
-        return [self::counted('calibration_rescorequeued', $count), notification::NOTIFY_SUCCESS];
+        return [calibration_samples::counted('calibration_rescorequeued', $count), notification::NOTIFY_SUCCESS];
     }
 
     /**
      * Apply the ticked criteria's adjustments, from a comparison worked out now.
      *
-     * Only criteria the comparison offers at this moment are taken; any other token is ignored.
+     * Every ticked token must match a criterion offered now with the same table that was shown;
+     * if any doesn't, the scores changed (or the token is forged) and nothing is applied.
      *
      * @param \stdClass $instance The presenterai row.
      * @param \cm_info $cm The course module.
@@ -237,19 +247,25 @@ final class calibration_actions {
             return self::unavailable();
         }
         $report = calibration_report::build($instance, $ctx);
-        $tokens = array_map('strval', $tokens);
+        $offered = [];
+        foreach ($report['criteria'] as $criterion) {
+            if (!empty($criterion['offered'])) {
+                $offered[self::key_token((string) $criterion['key'], $criterion['table'])] = $criterion;
+            }
+        }
         $keys = [];
         $stats = [];
-        foreach ($report['criteria'] as $criterion) {
-            $key = (string) $criterion['key'];
-            if (!empty($criterion['offered']) && in_array(self::key_token($key), $tokens, true)) {
-                $keys[] = $key;
-                $stats[$key] = [
-                    'n' => (int) $criterion['n'],
-                    'before' => (float) $criterion['before'],
-                    'after' => (float) $criterion['after'],
-                ];
+        foreach (array_unique(array_map('strval', $tokens)) as $token) {
+            if (!isset($offered[$token])) {
+                return [get_string('calibration_changed', 'mod_presenterai'), notification::NOTIFY_ERROR];
             }
+            $key = (string) $offered[$token]['key'];
+            $keys[] = $key;
+            $stats[$key] = [
+                'n' => (int) $offered[$token]['n'],
+                'before' => (float) $offered[$token]['before'],
+                'after' => (float) $offered[$token]['after'],
+            ];
         }
         $tables = calibration_report::tables_to_apply($report, $keys);
         if (empty($tables)) {
@@ -261,6 +277,39 @@ final class calibration_actions {
             return [get_string('calibration_nothingtoapply', 'mod_presenterai'), notification::NOTIFY_INFO];
         }
         return [get_string('calibration_applied', 'mod_presenterai'), notification::NOTIFY_SUCCESS];
+    }
+
+    /**
+     * Save the viewer's marks from a submitted marking form.
+     *
+     * The sample is checked again with calibrate_page::markable_sample(), so a real attempt whose learner
+     * the user can't see is refused on save as well as on display.
+     *
+     * @param \stdClass $instance The presenterai row.
+     * @param \cm_info $cm The course module.
+     * @param \context_module $ctx The activity's context.
+     * @param int $userid The user acting.
+     * @param int $sampleid The sample.
+     * @param calibration_mark_form $form The form, already submitted and validated.
+     * @return array [string message, string notification type].
+     * @throws \moodle_exception calibration_samplenotfound when the sample can't be scored by this user.
+     */
+    public static function save_mark(
+        \stdClass $instance,
+        \cm_info $cm,
+        \context_module $ctx,
+        int $userid,
+        int $sampleid,
+        calibration_mark_form $form
+    ): array {
+        require_capability('mod/presenterai:calibrate', $ctx, $userid);
+        $sample = calibrate_page::markable_sample($instance, $ctx, $userid, $sampleid);
+        $levels = $form->get_levels();
+        if (empty($levels)) {
+            return [get_string('calibration_levelrequired', 'mod_presenterai'), notification::NOTIFY_ERROR];
+        }
+        calibration_samples::save_mark((int) $instance->id, (int) $sample->id, $userid, $levels, $form->get_comment());
+        return [get_string('calibration_marksaved', 'mod_presenterai'), notification::NOTIFY_SUCCESS];
     }
 
     /**
@@ -276,66 +325,6 @@ final class calibration_actions {
         require_capability('mod/presenterai:calibrate', $ctx, $userid);
         calibration::remove((int) $instance->id);
         return [get_string('calibration_removed', 'mod_presenterai'), notification::NOTIFY_SUCCESS];
-    }
-
-    /**
-     * The attempts this user may take as samples: this activity's, scored, with a transcript, not yet
-     * a sample, and made by a learner the user sees in the active group.
-     *
-     * @param \stdClass $instance The presenterai row.
-     * @param \cm_info $cm The course module.
-     * @param \context_module $ctx The activity's context.
-     * @param int $userid The user.
-     * @param int $groupid The active group, 0 for all.
-     * @return \stdClass[] Recording rows (id, userid, attemptnumber, timecreated) keyed by id, newest first;
-     *     empty without mod/presenterai:viewallattempts.
-     */
-    public static function pickable_attempts(
-        \stdClass $instance,
-        \cm_info $cm,
-        \context_module $ctx,
-        int $userid,
-        int $groupid
-    ): array {
-        global $DB;
-
-        if (!has_capability('mod/presenterai:viewallattempts', $ctx, $userid)) {
-            return [];
-        }
-        $learners = access::visible_learner_ids($cm, $ctx, $groupid);
-        if (empty($learners)) {
-            return [];
-        }
-        [$insql, $params] = $DB->get_in_or_equal($learners, SQL_PARAMS_NAMED, 'u');
-        $params['p'] = (int) $instance->id;
-        $params['ps'] = (int) $instance->id;
-        $notempty = $DB->sql_isnotempty('presenterai_recording', 'r.transcript', true, true);
-        $sql = "SELECT r.id, r.userid, r.attemptnumber, r.timecreated
-                  FROM {presenterai_recording} r
-                 WHERE r.presenteraiid = :p
-                   AND r.userid $insql
-                   AND r.transcript IS NOT NULL AND $notempty
-                   AND EXISTS (SELECT 1 FROM {presenterai_score} s WHERE s.recordingid = r.id)
-                   AND NOT EXISTS (
-                       SELECT 1 FROM {presenterai_calsample} c WHERE c.presenteraiid = :ps AND c.recordingid = r.id
-                   )
-              ORDER BY r.timecreated DESC, r.id DESC";
-        $out = [];
-        foreach ($DB->get_records_sql($sql, $params) as $rec) {
-            $out[(int) $rec->id] = $rec;
-        }
-        return $out;
-    }
-
-    /**
-     * A counted sentence, with its own string for exactly one.
-     *
-     * @param string $key The string for many; key . '_one' is the one for one.
-     * @param int $count The count.
-     * @return string
-     */
-    private static function counted(string $key, int $count): string {
-        return get_string($count === 1 ? $key . '_one' : $key, 'mod_presenterai', $count);
     }
 
     /**

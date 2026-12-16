@@ -40,6 +40,9 @@ require_once(__DIR__ . '/scorer_test.php');
  * @covers     \mod_presenterai\form\calibration_mark_form
  */
 final class calibrate_page_test extends \advanced_testcase {
+    /** @var int[] The Introduction table offerable_samples() leads to. */
+    private const INTRO_TABLE = [1 => 1, 2 => 2, 3 => 3, 4 => 4, 5 => 4];
+
     /** @var \stdClass The course. */
     private \stdClass $course;
 
@@ -368,7 +371,7 @@ final class calibrate_page_test extends \advanced_testcase {
         calibration_samples::save_mark((int) $this->instance->id, $id, (int) $this->teacher->id, ['introduction' => 4], '');
 
         $page = new calibrate_page($this->instance, $this->cm, $this->ctx, (int) $this->teacher->id);
-        $sample = calibrate_page::markable_sample($this->instance, $id);
+        $sample = calibrate_page::markable_sample($this->instance, $this->ctx, (int) $this->teacher->id, $id);
         $context = $page->mark_context($sample, '<form></form>');
         $json = json_encode($context);
         $this->assertStringNotContainsString('AIFEEDBACKMARKER', $json);
@@ -390,7 +393,10 @@ final class calibrate_page_test extends \advanced_testcase {
         $this->assertTrue($context['comparison']['canapply']);
         $byname = array_column($context['comparison']['criteria'], null, 'name');
         $this->assertTrue($byname['Introduction']['offered']);
-        $this->assertSame(calibration_actions::key_token('introduction'), $byname['Introduction']['token']);
+        $this->assertSame(
+            calibration_actions::key_token('introduction', self::INTRO_TABLE),
+            $byname['Introduction']['token']
+        );
         $change = get_string('calibration_change', 'mod_presenterai', (object) ['from' => 5, 'to' => 4]);
         $this->assertSame([$change], $byname['Introduction']['changes']);
         $this->assertFalse($byname['Delivery']['offered']);
@@ -537,19 +543,183 @@ final class calibrate_page_test extends \advanced_testcase {
         $name = fullname($this->student);
 
         $row = self::row($this->export(), $id);
-        $this->assertStringContainsString($name, $row['label']);
+        $this->assertSame(get_string('calibration_samplenumber', 'mod_presenterai', 1), $row['label']);
+        $this->assertSame(get_string('calibration_kind_attempt', 'mod_presenterai'), $row['kind']);
+        $this->assertStringContainsString($name, $row['learner']);
+        $this->assertTrue($row['canmark']);
+        $this->assertFalse($row['cantscore']);
         $page = new calibrate_page($this->instance, $this->cm, $this->ctx, (int) $this->teacher->id);
-        $this->assertTrue($page->mark_context(calibrate_page::markable_sample($this->instance, $id), '')['canplay']);
+        $sample = calibrate_page::markable_sample($this->instance, $this->ctx, (int) $this->teacher->id, $id);
+        $mark = $page->mark_context($sample, '');
+        $this->assertTrue($mark['canplay']);
+        $this->assertStringContainsString($name, $mark['learner']);
 
         $this->prohibit('mod/presenterai:viewallattempts');
         $context = $this->export();
         $row = self::row($context, $id);
-        $this->assertSame(get_string('calibration_kind_attempt', 'mod_presenterai'), $row['label']);
+        $this->assertSame(get_string('calibration_samplenumber', 'mod_presenterai', 1), $row['label']);
+        $this->assertSame('', $row['learner']);
+        $this->assertFalse($row['canmark']);
+        $this->assertTrue($row['cantscore']);
         $this->assertStringNotContainsString($name, json_encode($context));
+    }
+
+    /**
+     * Without the right to view the learner's attempt, its mark screen and its save are refused,
+     * while a generated sample stays open.
+     *
+     * @return void
+     */
+    public function test_attempt_sample_mark_refused_without_the_right_to_view_it(): void {
+        global $DB;
+        $rec = $this->attempt();
+        $id = calibration_samples::add_attempt($this->instance, (int) $rec->id, (int) $this->teacher->id);
+        $generated = $this->sample(5, 3);
+        $this->prohibit('mod/presenterai:viewallattempts');
+        $userid = (int) $this->teacher->id;
+
+        $this->assertSame($generated, (int) calibrate_page::markable_sample($this->instance, $this->ctx, $userid, $generated)->id);
+        try {
+            calibrate_page::markable_sample($this->instance, $this->ctx, $userid, $id);
+            $this->fail('The mark screen opened for a hidden attempt.');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('calibration_samplenotfound', $e->errorcode);
+        }
+        $form = $this->submitted_form($id, ['level_0' => '4']);
+        try {
+            calibration_actions::save_mark($this->instance, $this->cm, $this->ctx, $userid, $id, $form);
+            $this->fail('A mark was saved for a hidden attempt.');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('calibration_samplenotfound', $e->errorcode);
+        }
+        $this->assertFalse($DB->record_exists('presenterai_calmark', ['sampleid' => $id]));
+    }
+
+    /**
+     * The mark-save flow: the submitted form's levels are saved against the page's own activity;
+     * another activity's sample is refused before anything is shown or saved.
+     *
+     * @return void
+     */
+    public function test_mark_save_flow_and_foreign_sample_refused(): void {
+        global $DB;
+        $id = $this->sample(5, 3);
+        $form = $this->submitted_form($id, ['level_0' => '4', 'level_1' => '', 'comment' => 'Fine.']);
+        [$message, $type] = calibration_actions::save_mark(
+            $this->instance,
+            $this->cm,
+            $this->ctx,
+            (int) $this->teacher->id,
+            $id,
+            $form
+        );
+        $this->assertSame(get_string('calibration_marksaved', 'mod_presenterai'), $message);
+        $this->assertSame(\core\output\notification::NOTIFY_SUCCESS, $type);
+        $row = $DB->get_record('presenterai_calmark', ['sampleid' => $id, 'userid' => $this->teacher->id], '*', MUST_EXIST);
+        $this->assertSame(['introduction' => 4], json_decode($row->scores, true));
+        $this->assertSame('Fine.', $row->comment);
+
+        $other = $this->getDataGenerator()->create_module('presenterai', ['course' => $this->course->id]);
+        $theirs = $this->sample(5, 3, ['presenteraiid' => $other->id]);
+        try {
+            calibrate_page::markable_sample($this->instance, $this->ctx, (int) $this->teacher->id, $theirs);
+            $this->fail('Another activity\'s sample opened.');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('calibration_samplenotfound', $e->errorcode);
+        }
+    }
+
+    /**
+     * A save with every criterion "Not scored" fails validation, and an empty mark row unlocks nothing.
+     *
+     * @return void
+     */
+    public function test_empty_save_keeps_ai_scores_hidden(): void {
+        $id = $this->sample(5, 2);
+        $form = $this->submitted_form($id, ['level_0' => '', 'level_1' => '']);
+        $this->assertNull($form->get_data());
+
+        calibration_samples::save_mark((int) $this->instance->id, $id, (int) $this->teacher->id, [], '');
+        $row = self::row($this->export(), $id);
+        $this->assertFalse($row['showai']);
+        $this->assertSame([], $row['ailevels']);
+        $this->assertSame(0, $row['raters']);
+        $this->assertSame(get_string('calibration_score', 'mod_presenterai'), $row['marklabel']);
+    }
+
+    /**
+     * A level label is escaped in the select's option text.
+     *
+     * @return void
+     */
+    public function test_level_labels_are_escaped(): void {
+        $levels = [];
+        foreach ([5, 4, 3, 2, 1] as $score) {
+            $levels[] = ['score' => $score, 'label' => $score === 5 ? '<b>Bold</b> top' : 'L' . $score, 'description' => ''];
+        }
+        $form = new calibration_mark_form(null, [
+            'criteria' => [['name' => 'Introduction', 'description' => '', 'max_score' => 5, 'levels' => $levels]],
+            'cmid' => $this->cm->id,
+            'sample' => (object) ['id' => 9],
+        ]);
+        $html = $form->render();
+        $this->assertStringNotContainsString('<b>Bold</b>', $html);
+        $this->assertStringContainsString('&lt;b&gt;Bold&lt;/b&gt; top', $html);
+    }
+
+    /**
+     * While the viewer has samples left to score, the comparison and Apply are left out; the
+     * parameter shows them, as does having nothing left.
+     *
+     * @return void
+     */
+    public function test_comparison_hidden_until_the_viewer_has_scored_every_sample(): void {
+        global $PAGE;
+        $this->offerable_samples();
+        $left = $this->sample(5, 3);
+
+        $context = $this->export();
+        $this->assertTrue($context['comparison']['hidden']);
+        $this->assertSame([], $context['comparison']['criteria']);
+        $this->assertFalse($context['comparison']['canapply']);
+        $this->assertSame(
+            get_string('calibration_comparisonhidden_one', 'mod_presenterai', 1),
+            $context['comparison']['hiddentext']
+        );
+        $change = get_string('calibration_change', 'mod_presenterai', (object) ['from' => 5, 'to' => 4]);
+        $this->assertStringNotContainsString($change, json_encode($context));
+        $html = $PAGE->get_renderer('core')->render_from_template('mod_presenterai/calibrate', $context);
+        $this->assertStringNotContainsString($change, $html);
+        $this->assertStringNotContainsString(get_string('calibration_caption_comparison', 'mod_presenterai'), $html);
+        $this->assertStringNotContainsString('value="apply"', $html);
+        $this->assertStringContainsString('showcomparison=1', $html);
+
+        $page = new calibrate_page($this->instance, $this->cm, $this->ctx, (int) $this->teacher->id, 0, '', true);
+        $shown = $page->export_for_template($PAGE->get_renderer('core'));
+        $this->assertFalse($shown['comparison']['hidden']);
+        $this->assertTrue($shown['comparison']['canapply']);
+
+        calibration_samples::save_mark((int) $this->instance->id, $left, (int) $this->teacher->id, ['delivery' => 3], '');
+        $context = $this->export();
+        $this->assertFalse($context['comparison']['hidden']);
+        $this->assertNotEmpty($context['comparison']['criteria']);
+    }
+
+    /**
+     * A submitted marking form for a sample.
+     *
+     * @param int $sampleid The sample.
+     * @param array $levels The posted level_N and comment fields.
+     * @return calibration_mark_form
+     */
+    private function submitted_form(int $sampleid, array $levels): calibration_mark_form {
         $page = new calibrate_page($this->instance, $this->cm, $this->ctx, (int) $this->teacher->id);
-        $mark = $page->mark_context(calibrate_page::markable_sample($this->instance, $id), '');
-        $this->assertFalse($mark['canplay']);
-        $this->assertStringNotContainsString($name, json_encode($mark));
+        calibration_mark_form::mock_submit($levels + ['id' => $this->cm->id, 'action' => 'mark', 'sampleid' => $sampleid]);
+        return new calibration_mark_form(null, [
+            'criteria' => $page->criteria(),
+            'cmid' => $this->cm->id,
+            'sample' => (object) ['id' => $sampleid],
+        ]);
     }
 
     /**
@@ -611,18 +781,25 @@ final class calibrate_page_test extends \advanced_testcase {
     }
 
     /**
-     * Ticked criteria that the comparison doesn't offer are ignored when applying.
+     * A ticked token that matches no offered criterion and table applies nothing at all.
      *
      * @return void
      */
-    public function test_apply_ignores_ticked_keys_that_are_not_offered(): void {
+    public function test_apply_with_an_unknown_token_applies_nothing(): void {
         $this->offerable_samples();
+        $intro = calibration_actions::key_token('introduction', self::INTRO_TABLE);
 
-        [$message] = calibration_actions::apply($this->instance, $this->cm, $this->ctx, (int) $this->teacher->id, [
-            calibration_actions::key_token('introduction'),
-            calibration_actions::key_token('delivery'),
-            'notakey',
-        ]);
+        foreach ([calibration_actions::key_token('delivery', [1 => 1, 2 => 2, 3 => 3, 4 => 4, 5 => 5]), 'notakey'] as $bad) {
+            [$message, $type] = calibration_actions::apply($this->instance, $this->cm, $this->ctx, (int) $this->teacher->id, [
+                $intro,
+                $bad,
+            ]);
+            $this->assertSame(get_string('calibration_changed', 'mod_presenterai'), $message);
+            $this->assertSame(\core\output\notification::NOTIFY_ERROR, $type);
+            $this->assertNull(calibration::active((int) $this->instance->id));
+        }
+
+        [$message] = calibration_actions::apply($this->instance, $this->cm, $this->ctx, (int) $this->teacher->id, [$intro]);
         $this->assertSame(get_string('calibration_applied', 'mod_presenterai'), $message);
         $row = calibration::active((int) $this->instance->id);
         $this->assertSame(['introduction'], array_keys($row->tables));
@@ -635,21 +812,40 @@ final class calibrate_page_test extends \advanced_testcase {
     }
 
     /**
-     * Apply with nothing offered or nothing ticked saves nothing.
+     * A mark saved between showing the page and Apply changes a table: nothing is applied.
+     *
+     * @return void
+     */
+    public function test_apply_refuses_when_a_table_changed_after_render(): void {
+        $this->offerable_samples();
+        $context = $this->export();
+        $tokens = array_values(array_filter(array_column($context['comparison']['criteria'], 'token')));
+        $this->assertCount(1, $tokens);
+
+        // Another rater's work moves AI level 4 down to 3.
+        for ($i = 0; $i < 3; $i++) {
+            $id = $this->sample(4, 3);
+            calibration_samples::save_mark((int) $this->instance->id, $id, (int) $this->teacher->id, ['introduction' => 3], '');
+        }
+        [$message] = calibration_actions::apply($this->instance, $this->cm, $this->ctx, (int) $this->teacher->id, $tokens);
+        $this->assertSame(get_string('calibration_changed', 'mod_presenterai'), $message);
+        $this->assertNull(calibration::active((int) $this->instance->id));
+    }
+
+    /**
+     * Apply with nothing ticked, or on core AI, saves nothing.
      *
      * @return void
      */
     public function test_apply_refuses_when_nothing_is_offered(): void {
         $this->offerable_samples();
-        [$message] = calibration_actions::apply($this->instance, $this->cm, $this->ctx, (int) $this->teacher->id, [
-            calibration_actions::key_token('delivery'),
-        ]);
+        [$message] = calibration_actions::apply($this->instance, $this->cm, $this->ctx, (int) $this->teacher->id, []);
         $this->assertSame(get_string('calibration_nothingtoapply', 'mod_presenterai'), $message);
         $this->assertNull(calibration::active((int) $this->instance->id));
 
         $this->use_core_route();
         [$message] = calibration_actions::apply($this->instance, $this->cm, $this->ctx, (int) $this->teacher->id, [
-            calibration_actions::key_token('introduction'),
+            calibration_actions::key_token('introduction', self::INTRO_TABLE),
         ]);
         $this->assertSame(get_string('calibration_unavailable_core', 'mod_presenterai'), $message);
         $this->assertNull(calibration::active((int) $this->instance->id));
@@ -713,7 +909,8 @@ final class calibrate_page_test extends \advanced_testcase {
 
         [$message, $type] = calibration_actions::generate($this->instance, $this->cm, $this->ctx, (int) $this->teacher->id, 1);
         $this->assertSame(\core\output\notification::NOTIFY_ERROR, $type);
-        $prefix = explode('@@', get_string('calibration_ratelimited', 'mod_presenterai', '@@'))[0];
+        $marker = (object) ['max' => '@@', 'window' => '@@', 'wait' => '@@'];
+        $prefix = explode('@@', get_string('calibration_ratelimited', 'mod_presenterai', $marker))[0];
         $this->assertStringStartsWith($prefix, $message);
         $this->assertSame(2, $DB->count_records('presenterai_calsample'));
     }
@@ -886,7 +1083,8 @@ final class calibrate_page_test extends \advanced_testcase {
         $this->assertStringContainsString(get_string('calibration_limit', 'mod_presenterai'), $html);
 
         $page = new calibrate_page($this->instance, $this->cm, $this->ctx, (int) $this->teacher->id);
-        $mark = $page->mark_context(calibrate_page::markable_sample($this->instance, $id), '<form></form>');
+        $sample = calibrate_page::markable_sample($this->instance, $this->ctx, (int) $this->teacher->id, $id);
+        $mark = $page->mark_context($sample, '<form></form>');
         $html = $output->render_from_template('mod_presenterai/calibrate_mark', $mark);
         $this->assertStringNotContainsString('<script>alert(1)</script>', $html);
         $this->assertStringContainsString('&lt;script&gt;alert(1)&lt;/script&gt;<br />', $html);

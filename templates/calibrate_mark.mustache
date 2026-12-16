@@ -27,7 +27,8 @@
 
     Context variables required for this template:
     * rootid - The id of the root element.
-    * heading - The sample's name: "Sample N", the learner and date, or "Real attempt".
+    * heading - "Sample N".
+    * learner - For a real attempt, the learner and date; '' otherwise.
     * canplay - Whether the recording player is shown.
     * recordingid - The recording to play, 0 when there is none.
     * watcharia - The player's accessible name.
@@ -39,6 +40,7 @@
     {
         "rootid": "mod-presenterai-calmark",
         "heading": "Sample 3",
+        "learner": "",
         "canplay": false,
         "recordingid": 0,
         "watcharia": "",
@@ -49,6 +51,9 @@
 }}
 <div id="{{rootid}}" class="mod-presenterai-calmark" data-recordingid="{{recordingid}}" data-watcharia="{{watcharia}}">
     <h3>{{heading}}</h3>
+    {{#learner}}
+    <p class="small">{{learner}}</p>
+    {{/learner}}
     <p>{{#str}}calibration_mark_note, mod_presenterai{{/str}}</p>
     {{#canplay}}
     <p>{{#str}}calibration_realnote, mod_presenterai{{/str}}</p>

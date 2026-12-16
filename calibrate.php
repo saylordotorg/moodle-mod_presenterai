@@ -38,6 +38,7 @@ use mod_presenterai\output\calibrate_page;
 
 $id = required_param('id', PARAM_INT);
 $action = optional_param('action', '', PARAM_ALPHA);
+$showcomparison = optional_param('showcomparison', false, PARAM_BOOL);
 
 [$course, $cm] = get_course_and_cm_from_cmid($id, 'presenterai');
 require_login($course, false, $cm);
@@ -66,7 +67,7 @@ if (in_array($action, calibration_actions::ACTIONS, true)) {
 }
 
 if ($action === 'mark') {
-    $sample = calibrate_page::markable_sample($instance, required_param('sampleid', PARAM_INT));
+    $sample = calibrate_page::markable_sample($instance, $context, (int) $USER->id, required_param('sampleid', PARAM_INT));
     $page = new calibrate_page($instance, $cm, $context, (int) $USER->id, $groupid);
     $form = new calibration_mark_form(
         new moodle_url($baseurl, ['action' => 'mark', 'sampleid' => (int) $sample->id]),
@@ -76,14 +77,8 @@ if ($action === 'mark') {
         redirect($baseurl);
     }
     if ($form->get_data()) {
-        calibration_samples::save_mark(
-            (int) $instance->id,
-            (int) $sample->id,
-            (int) $USER->id,
-            $form->get_levels(),
-            $form->get_comment()
-        );
-        redirect($baseurl, get_string('calibration_marksaved', 'mod_presenterai'), null, \core\output\notification::NOTIFY_SUCCESS);
+        [$message, $type] = calibration_actions::save_mark($instance, $cm, $context, (int) $USER->id, (int) $sample->id, $form);
+        redirect($baseurl, $message, null, $type);
     }
     $mine = calibration_samples::marks([(int) $sample->id])[(int) $sample->id] ?? [];
     foreach ($mine as $mark) {
@@ -107,7 +102,7 @@ if ($action === 'mark') {
 }
 
 $groupselector = has_capability('mod/presenterai:viewallattempts', $context) ? groups_print_activity_menu($cm, $baseurl, true) : '';
-$page = new calibrate_page($instance, $cm, $context, (int) $USER->id, $groupid, $groupselector);
+$page = new calibrate_page($instance, $cm, $context, (int) $USER->id, $groupid, $groupselector, $showcomparison);
 echo $OUTPUT->header();
 echo $OUTPUT->heading($title);
 echo $OUTPUT->render_from_template('mod_presenterai/calibrate', $page->export_for_template($OUTPUT));

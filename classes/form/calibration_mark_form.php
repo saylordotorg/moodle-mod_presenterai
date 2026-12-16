@@ -60,7 +60,7 @@ class calibration_mark_form extends \moodleform {
             $options = ['' => get_string('calibration_notscored', 'mod_presenterai')];
             for ($n = 1; $n <= $max; $n++) {
                 $options[$n] = isset($labels[$n])
-                    ? get_string('calibration_levellabel', 'mod_presenterai', (object) ['level' => $n, 'label' => $labels[$n]])
+                    ? get_string('calibration_levellabel', 'mod_presenterai', (object) ['level' => $n, 'label' => s($labels[$n])])
                     : (string) $n;
             }
             $mform->addElement('select', 'level_' . $i, format_string((string) $criterion['name']), $options);
@@ -83,7 +83,8 @@ class calibration_mark_form extends \moodleform {
     }
 
     /**
-     * A chosen level must be a whole number from 1 to the criterion's maximum.
+     * A chosen level must be a whole number from 1 to the criterion's maximum, and at least one
+     * criterion must have one: a save with nothing scored would count as having scored the sample.
      *
      * @param array $data The submitted values.
      * @param array $files Unused.
@@ -91,15 +92,20 @@ class calibration_mark_form extends \moodleform {
      */
     public function validation($data, $files) {
         $errors = parent::validation($data, $files);
+        $chosen = false;
         foreach ($this->criteria() as $i => $criterion) {
             $value = trim((string) ($data['level_' . $i] ?? ''));
             if ($value === '') {
                 continue;
             }
+            $chosen = true;
             $max = max(1, (int) ($criterion['max_score'] ?? 0));
             if (!ctype_digit($value) || (int) $value < 1 || (int) $value > $max) {
                 $errors['level_' . $i] = get_string('calibration_levelinvalid', 'mod_presenterai');
             }
+        }
+        if (!$chosen && !empty($this->criteria())) {
+            $errors['level_0'] = get_string('calibration_levelrequired', 'mod_presenterai');
         }
         return $errors;
     }

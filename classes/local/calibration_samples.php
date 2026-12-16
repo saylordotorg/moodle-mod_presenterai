@@ -409,6 +409,66 @@ class calibration_samples {
     }
 
     /**
+     * The attempts this user may take as samples: this activity's, scored, with a transcript, not yet
+     * a sample, and made by a learner the user sees in the active group.
+     *
+     * @param \stdClass $instance The presenterai row.
+     * @param \cm_info $cm The course module.
+     * @param \context_module $ctx The activity's context.
+     * @param int $userid The user.
+     * @param int $groupid The active group, 0 for all.
+     * @return \stdClass[] Recording rows (id, userid, attemptnumber, timecreated) keyed by id, newest first;
+     *     empty without mod/presenterai:viewallattempts.
+     */
+    public static function pickable_attempts(
+        \stdClass $instance,
+        \cm_info $cm,
+        \context_module $ctx,
+        int $userid,
+        int $groupid
+    ): array {
+        global $DB;
+
+        if (!has_capability('mod/presenterai:viewallattempts', $ctx, $userid)) {
+            return [];
+        }
+        $learners = access::visible_learner_ids($cm, $ctx, $groupid);
+        if (empty($learners)) {
+            return [];
+        }
+        [$insql, $params] = $DB->get_in_or_equal($learners, SQL_PARAMS_NAMED, 'u');
+        $params['p'] = (int) $instance->id;
+        $params['ps'] = (int) $instance->id;
+        $notempty = $DB->sql_isnotempty('presenterai_recording', 'r.transcript', true, true);
+        $sql = "SELECT r.id, r.userid, r.attemptnumber, r.timecreated
+                  FROM {presenterai_recording} r
+                 WHERE r.presenteraiid = :p
+                   AND r.userid $insql
+                   AND r.transcript IS NOT NULL AND $notempty
+                   AND EXISTS (SELECT 1 FROM {presenterai_score} s WHERE s.recordingid = r.id)
+                   AND NOT EXISTS (
+                       SELECT 1 FROM {presenterai_calsample} c WHERE c.presenteraiid = :ps AND c.recordingid = r.id
+                   )
+              ORDER BY r.timecreated DESC, r.id DESC";
+        $out = [];
+        foreach ($DB->get_records_sql($sql, $params) as $rec) {
+            $out[(int) $rec->id] = $rec;
+        }
+        return $out;
+    }
+
+    /**
+     * A counted sentence, with its own string for exactly one.
+     *
+     * @param string $key The string for many; key . '_one' is the one for one.
+     * @param int $count The count.
+     * @return string
+     */
+    public static function counted(string $key, int $count): string {
+        return get_string($count === 1 ? $key . '_one' : $key, 'mod_presenterai', $count);
+    }
+
+    /**
      * The sample, once it's known to belong to the activity.
      *
      * @param int $presenteraiid The activity.
