@@ -204,17 +204,9 @@ final class scorer {
             throw new ai_exception('bad_response', false, 'No criterion left to score.');
         }
 
-        // 0.9.1: a criterion flagged 'sources' is scored in code from the assigned sources
-        // (source_scoring), so the model is not asked for it.
-        $sourcelist = sources::parse($instance->sources ?? null);
-        $bycode = [];
-        foreach ($prompted as $key => $criterion) {
-            if (source_scoring::applies($criterion, $sourcelist)) {
-                $bycode[$key] = $criterion;
-            }
-        }
-        $asked = array_diff_key($prompted, $bycode);
-        if (empty($asked)) {
+        // Before the slides and the visual block, so an attempt with nothing for the model to score
+        // fails without any AI call, as it always has.
+        if (empty(self::split_code_scored($prompted, $instance)['asked'])) {
             throw new ai_exception('bad_response', false, 'No criterion left to score.');
         }
 
@@ -236,61 +228,33 @@ final class scorer {
             );
         }
 
-        $prompt = scoring_prompt::build([
+        $result = self::model_criteria([
+            'instance' => $instance,
+            'ctx' => $ctx,
+            'prompted' => $prompted,
             'transcript' => $transcript,
-            'criteria' => array_values($asked),
-            'level' => (string) ($instance->speakinglevel ?? ''),
-            'ptype' => (string) ($instance->ptype ?? ''),
-            'topictitle' => self::topic_title($rec),
-            'minseconds' => (int) ($instance->minseconds ?? 0),
-            'maxseconds' => (int) ($instance->maxseconds ?? 0),
-            'durationseconds' => (int) ($rec->durationseconds ?? 0),
-            'slides' => (string) $slides['text'],
-            'visualblock' => $visualblock,
-            'wantsummary' => $evidenceok && $visualblock !== '',
-            'sources' => $sourcelist,
-            'minsources' => sources::required($instance),
-            'previous' => self::previous($rec, $instance),
-            'guidance' => (string) ($instance->scoringguidance ?? ''),
-        ]);
-
-        $client = route_resolver::client_for(route_resolver::PURPOSE_SCORE);
-        if ($client === null) {
-            throw new ai_exception('not_configured', false);
-        }
-        if (rate_limiter::hit('score', $userid, rate_limiter::SCORE_MAX, rate_limiter::SCORE_WINDOW)) {
-            throw self::rate_limited('score', $userid, rate_limiter::SCORE_WINDOW);
-        }
-
-        $opts = [
-            'max_tokens' => self::MAX_TOKENS,
-            'timeout' => self::TIMEOUT,
-            'contextid' => (int) $ctx->id,
+            'prompt' => [
+                'topictitle' => self::topic_title($rec),
+                'durationseconds' => (int) ($rec->durationseconds ?? 0),
+                'slides' => (string) $slides['text'],
+                'visualblock' => $visualblock,
+                'wantsummary' => $evidenceok && $visualblock !== '',
+                'previous' => self::previous($rec, $instance),
+            ],
             'userid' => $userid,
-        ];
-        if ($client->supports_json_schema()) {
-            $opts['schema'] = $prompt['schema'];
-        }
-        $temperature = self::temperature_for($client);
-        if ($temperature !== null) {
-            $opts['temperature'] = $temperature;
-        }
-        // One rate limiter hit above covers both calls when the fallback runs.
-        $decoded = self::generate_scores($client, $prompt, $opts, (int) $instance->id, (int) $rec->id, $userid);
-
-        $criteria = self::allowlist($decoded['criteria'], $asked);
-        if (empty($criteria)) {
-            throw new ai_exception('bad_response', false, 'The scoring response named no rubric criterion.');
-        }
-        // A spoken criterion the reply left out is not assessed, so leaving one
-        // out shrinks the denominator no more than marking it not assessed does,
-        // and the guard below counts it (0.8.3).
-        $criteria = self::fill_missing($criteria, $asked);
-        $criteria = self::add_code_scored($criteria, $bycode, $prompted, $transcript, $sourcelist, sources::required($instance));
+            'recordingid' => (int) $rec->id,
+            'bucket' => 'score',
+            'bucketmax' => rate_limiter::SCORE_MAX,
+            'bucketwindow' => rate_limiter::SCORE_WINDOW,
+        ]);
+        $criteria = $result['criteria'];
+        $decoded = $result['decoded'];
         // 0.9.0 (D36): criteria marked "judged from the audio" are scored again
         // from the recording's audio when the site allows it. It never fails
         // the attempt: without the audio they keep the transcript's score.
         $criteria = audio_criteria::apply($criteria, $prompted, $rec, $instance, $transcript);
+        // 0.10.0: the activity's active calibration, when it still applies, moves the AI's levels.
+        $criteria = calibration::apply_to_criteria($criteria, $instance, $ctx);
         if (!self::enough_spoken_assessed($criteria)) {
             // Most likely the learner's own words told the model to drop their
             // weak criteria from the denominator. A teacher can grade it by hand.
@@ -336,6 +300,109 @@ final class scorer {
             $summaryout === null ? null : (string) $summaryout,
             (string) ($out['visualstatus'] ?? '')
         );
+    }
+
+    /**
+     * Split the prompted criteria into the ones scored in code and the ones the model is asked for.
+     *
+     * 0.9.1: a criterion flagged 'sources' is scored in code from the assigned sources
+     * (source_scoring), so the model is not asked for it.
+     *
+     * @param array $prompted normalized name => resolved rubric criterion.
+     * @param \stdClass $instance The presenterai row.
+     * @return array ['bycode' => array, 'asked' => array], both normalized name => criterion.
+     */
+    public static function split_code_scored(array $prompted, \stdClass $instance): array {
+        $sourcelist = sources::parse($instance->sources ?? null);
+        $bycode = [];
+        foreach ($prompted as $key => $criterion) {
+            if (source_scoring::applies($criterion, $sourcelist)) {
+                $bycode[$key] = $criterion;
+            }
+        }
+        return ['bycode' => $bycode, 'asked' => array_diff_key($prompted, $bycode)];
+    }
+
+    /**
+     * Ask the scoring model for the prompted criteria, and return them as they stand after the code-scored ones.
+     *
+     * The part of a scoring run that doesn't depend on a recording, so a calibration sample is
+     * scored by the very same path as an attempt. It writes no score row.
+     *
+     * @param array $in instance (\stdClass), ctx (\context_module), prompted (normalised name => criterion),
+     *     transcript (string), prompt (topictitle, durationseconds, slides, visualblock, wantsummary, previous),
+     *     userid (int, for the usage row), recordingid (int, 0 for none), bucket (string), bucketmax (int),
+     *     bucketwindow (int).
+     * @return array ['criteria' => array[], 'decoded' => array]
+     * @throws ai_exception
+     */
+    public static function model_criteria(array $in): array {
+        $instance = $in['instance'];
+        $ctx = $in['ctx'];
+        $prompted = $in['prompted'];
+        $transcript = $in['transcript'];
+        $userid = (int) $in['userid'];
+        $recordingid = (int) $in['recordingid'];
+
+        $sourcelist = sources::parse($instance->sources ?? null);
+        ['bycode' => $bycode, 'asked' => $asked] = self::split_code_scored($prompted, $instance);
+        if (empty($asked)) {
+            throw new ai_exception('bad_response', false, 'No criterion left to score.');
+        }
+
+        $prompt = scoring_prompt::build([
+            'transcript' => $transcript,
+            'criteria' => array_values($asked),
+            'level' => (string) ($instance->speakinglevel ?? ''),
+            'ptype' => (string) ($instance->ptype ?? ''),
+            'topictitle' => $in['prompt']['topictitle'],
+            'minseconds' => (int) ($instance->minseconds ?? 0),
+            'maxseconds' => (int) ($instance->maxseconds ?? 0),
+            'durationseconds' => $in['prompt']['durationseconds'],
+            'slides' => $in['prompt']['slides'],
+            'visualblock' => $in['prompt']['visualblock'],
+            'wantsummary' => $in['prompt']['wantsummary'],
+            'sources' => $sourcelist,
+            'minsources' => sources::required($instance),
+            'previous' => $in['prompt']['previous'],
+            'guidance' => (string) ($instance->scoringguidance ?? ''),
+        ]);
+
+        $client = route_resolver::client_for(route_resolver::PURPOSE_SCORE);
+        if ($client === null) {
+            throw new ai_exception('not_configured', false);
+        }
+        if (rate_limiter::hit($in['bucket'], $userid, $in['bucketmax'], $in['bucketwindow'])) {
+            throw self::rate_limited($in['bucket'], $userid, $in['bucketwindow']);
+        }
+
+        $opts = [
+            'max_tokens' => self::MAX_TOKENS,
+            'timeout' => self::TIMEOUT,
+            'contextid' => (int) $ctx->id,
+            'userid' => $userid,
+        ];
+        if ($client->supports_json_schema()) {
+            $opts['schema'] = $prompt['schema'];
+        }
+        $temperature = self::temperature_for($client);
+        if ($temperature !== null) {
+            $opts['temperature'] = $temperature;
+        }
+        // One rate limiter hit above covers both calls when the fallback runs.
+        $decoded = self::generate_scores($client, $prompt, $opts, (int) $instance->id, $recordingid, $userid);
+
+        $criteria = self::allowlist($decoded['criteria'], $asked);
+        if (empty($criteria)) {
+            throw new ai_exception('bad_response', false, 'The scoring response named no rubric criterion.');
+        }
+        // A spoken criterion the reply left out is not assessed, so leaving one
+        // out shrinks the denominator no more than marking it not assessed does,
+        // and the guard below counts it (0.8.3).
+        $criteria = self::fill_missing($criteria, $asked);
+        $criteria = self::add_code_scored($criteria, $bycode, $prompted, $transcript, $sourcelist, sources::required($instance));
+
+        return ['criteria' => $criteria, 'decoded' => $decoded];
     }
 
     /**
@@ -704,6 +771,7 @@ final class scorer {
      *
      * A criterion with written levels also gets 'level', the label of the
      * level its score reached, when it was assessed with a score of 1 to 5.
+     * A calibrated one keeps 'ai_score', 'calibrated' and 'calibrationid'.
      *
      * @param array $criteria The criteria visual_pipeline::finalise() returned.
      * @param array $prompted normalized name => resolved rubric criterion.
@@ -743,6 +811,14 @@ final class scorer {
             if (!empty($def['audio']) && in_array($entry['basis'] ?? null, $bases, true)) {
                 $out[$key]['basis'] = $entry['basis'];
                 $out[$key]['provisional'] = !empty($entry['provisional']);
+            }
+            // Calibration (0.10.0): the AI's own level, kept beside the adjusted score.
+            if (($entry['calibrated'] ?? false) === true) {
+                $out[$key]['ai_score'] = max(0, min($max, (int) ($entry['ai_score'] ?? 0)));
+                $out[$key]['calibrated'] = true;
+                if ((int) ($entry['calibrationid'] ?? 0) > 0) {
+                    $out[$key]['calibrationid'] = (int) $entry['calibrationid'];
+                }
             }
         }
         return array_values($out);
@@ -859,7 +935,7 @@ final class scorer {
      * @param \stdClass $rec The recording row.
      * @return string
      */
-    private static function topic_title(\stdClass $rec): string {
+    public static function topic_title(\stdClass $rec): string {
         global $DB;
 
         if (empty($rec->topicid)) {

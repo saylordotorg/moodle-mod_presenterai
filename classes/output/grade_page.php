@@ -18,6 +18,7 @@ namespace mod_presenterai\output;
 
 use mod_presenterai\local\access;
 use mod_presenterai\local\ai\route_resolver;
+use mod_presenterai\local\calibration;
 use mod_presenterai\local\score_manager;
 
 /**
@@ -131,6 +132,7 @@ final class grade_page implements \renderable, \templatable {
         $visual = $showvisual ? self::visual_note($rec->visualevidence ?? null) : '';
         $rescore = self::rescore_state($rec, $this->context, $this->viewerid);
         $inreview = self::in_review($rec);
+        $adjustments = $this->adjustments();
 
         return [
             'rootid' => self::ROOT_ID,
@@ -159,11 +161,42 @@ final class grade_page implements \renderable, \templatable {
             'rescorenomedia' => $rescore === self::RESCORE_NOMEDIA,
             'rescoreurl' => (new \moodle_url('/mod/presenterai/grade.php'))->out(false),
             'sesskey' => sesskey(),
+            'hasadjustments' => !empty($adjustments),
+            'adjustmentsheading' => get_string('grade_adjustments', 'mod_presenterai'),
+            'adjustments' => $adjustments,
             'form' => $this->formhtml,
             'reporturl' => (new \moodle_url('/mod/presenterai/report.php', ['id' => (int) $this->cm->id]))->out(false),
             // The grading module replaces this with the live total as the grader scores.
             'total' => ['label' => get_string('grade_total_none', 'mod_presenterai')],
         ];
+    }
+
+    /**
+     * The criteria a calibration adjusted in the attempt's latest AI score, each with its note.
+     *
+     * Read from the latest AI-origin score even when a teacher's score has since become the current one, so the
+     * grader can still see what the AI gave. A teacher's own score never produces a note. Only someone who may
+     * grade the attempt gets the list: the AI's level is the plugin's working, not the learner's grade.
+     *
+     * @return array[] List of ['name' => HTML, 'note' => string].
+     */
+    private function adjustments(): array {
+        if (!access::may_grade($this->rec, $this->context, $this->viewerid)) {
+            return [];
+        }
+        $recid = (int) $this->rec->id;
+        $score = score_manager::latest_by_origin([$recid], score_manager::ORIGIN_AI)[$recid] ?? null;
+        if ($score === null) {
+            return [];
+        }
+        $out = [];
+        foreach (score_manager::decode_criteria($score) as $criterion) {
+            $note = attempt_row::adjusted_note($criterion);
+            if ($note !== '') {
+                $out[] = ['name' => format_string((string) $criterion['name']), 'note' => $note];
+            }
+        }
+        return $out;
     }
 
     /**

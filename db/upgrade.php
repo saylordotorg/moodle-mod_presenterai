@@ -284,5 +284,63 @@ function xmldb_presenterai_upgrade($oldversion) {
         upgrade_mod_savepoint(true, 2026120900, 'presenterai');
     }
 
+    if ($oldversion < 2026121600) {
+        // 0.10.0: calibration of the AI's scores against instructor scores.
+        $table = new xmldb_table('presenterai_calsample');
+        if (!$dbman->table_exists($table)) {
+            $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE, null);
+            $table->add_field('presenteraiid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+            $table->add_field('kind', XMLDB_TYPE_CHAR, '10', null, XMLDB_NOTNULL, null, null);
+            $table->add_field('recordingid', XMLDB_TYPE_INTEGER, '10', null, null, null, null);
+            $table->add_field('transcript', XMLDB_TYPE_TEXT, null, null, null, null, null);
+            $table->add_field('durationseconds', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+            $table->add_field('aiscores', XMLDB_TYPE_TEXT, null, null, null, null, null);
+            $table->add_field('aistatus', XMLDB_TYPE_CHAR, '12', null, XMLDB_NOTNULL, null, 'pending');
+            $table->add_field('airoute', XMLDB_TYPE_CHAR, '20', null, XMLDB_NOTNULL, null, null);
+            $table->add_field('aimodel', XMLDB_TYPE_CHAR, '100', null, XMLDB_NOTNULL, null, null);
+            $table->add_field('rubrichash', XMLDB_TYPE_CHAR, '40', null, null, null, null);
+            $table->add_field('audiomodel', XMLDB_TYPE_CHAR, '100', null, null, null, null);
+            $table->add_field('createdby', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+            $table->add_field('timecreated', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+            $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
+            $table->add_index('presenteraiid', XMLDB_INDEX_NOTUNIQUE, ['presenteraiid']);
+            $table->add_index('recordingid', XMLDB_INDEX_NOTUNIQUE, ['recordingid']);
+            $dbman->create_table($table);
+        }
+
+        $table = new xmldb_table('presenterai_calmark');
+        if (!$dbman->table_exists($table)) {
+            $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE, null);
+            $table->add_field('sampleid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+            $table->add_field('userid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+            $table->add_field('scores', XMLDB_TYPE_TEXT, null, null, XMLDB_NOTNULL, null, null);
+            $table->add_field('ratercomment', XMLDB_TYPE_TEXT, null, null, null, null, null);
+            $table->add_field('timemodified', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+            $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
+            $table->add_index('sampleuser', XMLDB_INDEX_UNIQUE, ['sampleid', 'userid']);
+            $dbman->create_table($table);
+        }
+
+        $table = new xmldb_table('presenterai_calibration');
+        if (!$dbman->table_exists($table)) {
+            $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE, null);
+            $table->add_field('presenteraiid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+            $table->add_field('rubricid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+            $table->add_field('rubrichash', XMLDB_TYPE_CHAR, '40', null, XMLDB_NOTNULL, null, null);
+            $table->add_field('route', XMLDB_TYPE_CHAR, '20', null, XMLDB_NOTNULL, null, null);
+            $table->add_field('model', XMLDB_TYPE_CHAR, '100', null, XMLDB_NOTNULL, null, null);
+            $table->add_field('mapping', XMLDB_TYPE_TEXT, null, null, XMLDB_NOTNULL, null, null);
+            $table->add_field('stats', XMLDB_TYPE_TEXT, null, null, null, null, null);
+            $table->add_field('active', XMLDB_TYPE_INTEGER, '1', null, XMLDB_NOTNULL, null, '0');
+            $table->add_field('appliedby', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+            $table->add_field('timeapplied', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+            $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
+            $table->add_index('presenteraiid', XMLDB_INDEX_NOTUNIQUE, ['presenteraiid']);
+            $dbman->create_table($table);
+        }
+
+        upgrade_mod_savepoint(true, 2026121600, 'presenterai');
+    }
+
     return true;
 }

@@ -161,6 +161,16 @@ $capabilities = [
         ],
     ],
 
+    // Score sample presentations and compare the AI with the instructor's scores.
+    'mod/presenterai:calibrate' => [
+        'captype' => 'write',
+        'contextlevel' => CONTEXT_MODULE,
+        'archetypes' => [
+            'editingteacher' => CAP_ALLOW,
+            'manager' => CAP_ALLOW,
+        ],
+    ],
+
     // Whether AI runs for this user's attempts at all. Declared so that a site
     // can switch AI off for a cohort without switching the activity off, and so
     // PresenterAI has something to honour alongside core AI's own per-context

@@ -17,6 +17,7 @@
 namespace mod_presenterai\output;
 
 use mod_presenterai\local\access;
+use mod_presenterai\local\calibration;
 use mod_presenterai\local\score_manager;
 use mod_presenterai\local\storage\store_factory;
 use mod_presenterai\local\vision\fallback_template;
@@ -322,6 +323,28 @@ final class attempt_row {
             'hastips' => !empty($tips),
             'tips' => $tips,
         ] + self::visual_section($score);
+    }
+
+    /**
+     * The sentence saying the AI gave one level and a calibration moved it to another, or '' for any other criterion.
+     *
+     * For a teacher's eyes only: no learner page calls it.
+     *
+     * @param array $criterion One decoded criterion.
+     * @return string
+     */
+    public static function adjusted_note(array $criterion): string {
+        $described = calibration::describe($criterion);
+        if ($described === null) {
+            return '';
+        }
+        $a = (object) [
+            'ai' => $described['ai'],
+            'adjusted' => $described['adjusted'],
+            'date' => $described['time'] > 0 ? userdate($described['time'], get_string('strftimedate', 'langconfig')) : '',
+        ];
+        $key = $described['time'] > 0 ? 'calibration_adjusted_note' : 'calibration_adjusted_note_nodate';
+        return get_string($key, 'mod_presenterai', $a);
     }
 
     /**

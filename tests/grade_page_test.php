@@ -120,7 +120,7 @@ final class grade_page_test extends \advanced_testcase {
             'rootid', 'cmid', 'recordingid', 'learnername', 'attemptlabel', 'recorded', 'length', 'status',
             'inreview', 'canrelease', 'mediaavailable', 'watcharia', 'hastranscript', 'transcript', 'transcriptempty', 'showvisual',
             'hasvisual', 'visualevidence', 'visualempty', 'canrescore', 'rescorenomedia', 'rescoreurl', 'sesskey',
-            'form', 'reporturl', 'total',
+            'hasadjustments', 'adjustmentsheading', 'adjustments', 'form', 'reporturl', 'total',
         ], array_keys($data));
 
         $this->assertSame('mod-presenterai-grade', $data['rootid']);
@@ -141,6 +141,112 @@ final class grade_page_test extends \advanced_testcase {
         $this->assertSame('<form></form>', $data['form']);
         $this->assertStringContainsString('/mod/presenterai/report.php?id=' . $this->cm->id, $data['reporturl']);
         $this->assertSame(['label' => get_string('grade_total_none', 'mod_presenterai')], $data['total']);
+    }
+
+    /**
+     * Store a score for the learner's attempt.
+     *
+     * @param \stdClass $rec The recording.
+     * @param string $origin 'ai' or 'teacher'.
+     * @param bool $adjusted Whether the criterion carries the calibration keys.
+     * @param int $timecreated When it was written.
+     * @return int The time the calibration was applied.
+     */
+    private function add_score(\stdClass $rec, string $origin, bool $adjusted, int $timecreated): int {
+        global $DB;
+
+        $applied = mktime(12, 0, 0, 3, 5, 2026);
+        $criterion = ['name' => 'Content', 'score' => 4, 'max_score' => 5, 'feedback' => 'Clear.', 'assessed' => true];
+        if ($adjusted) {
+            $calid = $DB->insert_record('presenterai_calibration', (object) [
+                'presenteraiid' => $this->instance->id, 'rubrichash' => str_repeat('a', 40), 'route' => '', 'model' => '',
+                'mapping' => '{}',
+                'active' => 1, 'appliedby' => 2, 'timeapplied' => $applied,
+            ]);
+            $criterion += ['ai_score' => 5, 'calibrated' => true, 'calibrationid' => $calid];
+        }
+        $this->getDataGenerator()->get_plugin_generator('mod_presenterai')->create_score([
+            'recordingid' => $rec->id, 'origin' => $origin, 'scores' => json_encode([$criterion]),
+            'rawsum' => 4, 'rawmax' => 5, 'overallpct' => 80.00, 'timecreated' => $timecreated,
+        ]);
+
+        return $applied;
+    }
+
+    /**
+     * The expected list for the adjusted criterion.
+     *
+     * @param int $applied When the calibration was applied.
+     * @return array
+     */
+    private function expected_adjustments(int $applied): array {
+        return [[
+            'name' => 'Content',
+            'note' => get_string('calibration_adjusted_note', 'mod_presenterai', (object) [
+                'ai' => 5,
+                'adjusted' => 4,
+                'date' => userdate($applied, get_string('strftimedate', 'langconfig')),
+            ]),
+        ]];
+    }
+
+    /**
+     * The grading screen tells a teacher what the AI gave and what it was adjusted to.
+     *
+     * @return void
+     */
+    public function test_adjusted_criterion_shows_both_levels_to_a_teacher(): void {
+        $rec = $this->recording();
+        $applied = $this->add_score($rec, 'ai', true, time());
+        $data = $this->export($rec, (int) $this->teacher->id);
+
+        $this->assertTrue($data['hasadjustments']);
+        $this->assertSame($this->expected_adjustments($applied), $data['adjustments']);
+    }
+
+    /**
+     * A teacher's score saved over an adjusted AI score leaves the AI's level visible, from the AI row.
+     *
+     * @return void
+     */
+    public function test_list_survives_a_teacher_score_on_top(): void {
+        $rec = $this->recording();
+        $applied = $this->add_score($rec, 'ai', true, time() - 100);
+        // The teacher's own criteria never produce a note, even in a fixture that carries the keys.
+        $this->add_score($rec, 'teacher', true, time());
+        $data = $this->export($rec, (int) $this->teacher->id);
+
+        $this->assertTrue($data['hasadjustments']);
+        $this->assertSame($this->expected_adjustments($applied), $data['adjustments']);
+        $this->assertStringContainsString('AI', $data['adjustmentsheading']);
+    }
+
+    /**
+     * A teacher-origin row carrying the calibration keys, with no adjusted AI row, produces no list.
+     *
+     * @return void
+     */
+    public function test_teacher_score_never_produces_a_note(): void {
+        $rec = $this->recording();
+        $this->add_score($rec, 'teacher', true, time());
+        $data = $this->export($rec, (int) $this->teacher->id);
+
+        $this->assertFalse($data['hasadjustments']);
+        $this->assertSame([], $data['adjustments']);
+    }
+
+    /**
+     * Someone who may not grade never gets the list.
+     *
+     * @return void
+     */
+    public function test_no_adjustments_without_the_grade_capability(): void {
+        $rec = $this->recording();
+        $this->add_score($rec, 'ai', true, time());
+        $data = $this->export($rec, (int) $this->learner->id);
+
+        $this->assertFalse($data['hasadjustments']);
+        $this->assertSame([], $data['adjustments']);
     }
 
     /**

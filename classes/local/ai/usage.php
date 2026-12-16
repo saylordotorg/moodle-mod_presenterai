@@ -51,6 +51,9 @@ class usage {
     /** @var string Scoring criteria from the recording's audio (D36). */
     public const ACTION_AUDIO_SCORE = 'audio_score';
 
+    /** @var string Writing a calibration sample speech. */
+    public const ACTION_CAL_GENERATE = 'cal_generate';
+
     /**
      * @var array Model prefix => [input, output] microcents per token, from
      * the providers' published per million token prices: $2/$10 is 200/1000.

@@ -390,4 +390,140 @@ final class media_purger_test extends \advanced_testcase {
         $this->assertFalse($DB->record_exists('presenterai_gatelog', ['recordingid' => $alicerec->id]));
         $this->assertTrue($DB->record_exists('presenterai_gatelog', ['recordingid' => $bobrec->id]));
     }
+
+    /**
+     * Purging a recording deletes the attempt sample that points at it and the marks on that sample.
+     *
+     * @return void
+     */
+    public function test_purging_a_recording_deletes_its_sample_and_marks(): void {
+        global $DB;
+
+        $alicerec = $this->fs_recording($this->alice);
+        $bobrec = $this->fs_recording($this->bob);
+        $make = function (string $kind, ?int $recordingid) use ($DB): int {
+            return (int) $DB->insert_record('presenterai_calsample', (object) [
+                'presenteraiid' => $this->instance->id,
+                'kind' => $kind,
+                'recordingid' => $recordingid,
+                'durationseconds' => 0,
+                'aistatus' => 'scored',
+                'airoute' => '',
+                'aimodel' => '',
+                'createdby' => 2,
+                'timecreated' => time(),
+            ]);
+        };
+        $alicesample = $make('attempt', (int) $alicerec->id);
+        $bobsample = $make('attempt', (int) $bobrec->id);
+        $generated = $make('generated', null);
+        foreach ([$alicesample, $bobsample, $generated] as $sampleid) {
+            $DB->insert_record('presenterai_calmark', (object) [
+                'sampleid' => $sampleid, 'userid' => 2, 'scores' => '{}', 'ratercomment' => '', 'timemodified' => time(),
+            ]);
+        }
+
+        media_purger::purge_recordings([$alicerec], media_purger::AIUSAGE_DELETE);
+
+        $this->assertFalse($DB->record_exists('presenterai_calsample', ['id' => $alicesample]));
+        $this->assertSame(0, $DB->count_records('presenterai_calmark', ['sampleid' => $alicesample]));
+        $this->assertTrue($DB->record_exists('presenterai_calsample', ['id' => $bobsample]));
+        $this->assertTrue($DB->record_exists('presenterai_calsample', ['id' => $generated]));
+        $this->assertSame(2, $DB->count_records('presenterai_calmark'));
+
+        // The learner's own delete (and a staff takedown) drops media only, and takes the sample with it.
+        $bobrow = $DB->get_record('presenterai_recording', ['id' => $bobrec->id], '*', MUST_EXIST);
+        $this->assertTrue(\mod_presenterai\local\recording_manager::drop_media($bobrow, 'learner'));
+        $this->assertFalse($DB->record_exists('presenterai_calsample', ['id' => $bobsample]));
+        $this->assertTrue($DB->record_exists('presenterai_calsample', ['id' => $generated]));
+    }
+
+    /**
+     * Retention dropping media does not delete an instructor's sample: the transcript it uses is still there.
+     *
+     * @return void
+     */
+    public function test_retention_dropping_media_keeps_the_sample(): void {
+        global $DB;
+
+        $rec = $this->fs_recording($this->alice);
+        $sampleid = (int) $DB->insert_record('presenterai_calsample', (object) [
+            'presenteraiid' => $this->instance->id, 'kind' => 'attempt', 'recordingid' => $rec->id,
+            'durationseconds' => 0, 'aistatus' => 'scored', 'airoute' => '', 'aimodel' => '',
+            'createdby' => 2, 'timecreated' => time(),
+        ]);
+        $row = $DB->get_record('presenterai_recording', ['id' => $rec->id], '*', MUST_EXIST);
+        $this->assertTrue(\mod_presenterai\local\recording_manager::drop_media($row, 'retention'));
+        $this->assertTrue($DB->record_exists('presenterai_calsample', ['id' => $sampleid]));
+    }
+
+    /**
+     * An attempt sample on this activity's recording, with one mark.
+     *
+     * @param int $recordingid The recording.
+     * @return int The sample id.
+     */
+    private function attempt_sample(int $recordingid): int {
+        global $DB;
+        $sampleid = (int) $DB->insert_record('presenterai_calsample', (object) [
+            'presenteraiid' => $this->instance->id, 'kind' => 'attempt', 'recordingid' => $recordingid,
+            'durationseconds' => 0, 'aistatus' => 'scored', 'airoute' => '', 'aimodel' => '',
+            'createdby' => 2, 'timecreated' => time(),
+        ]);
+        $DB->insert_record('presenterai_calmark', (object) [
+            'sampleid' => $sampleid, 'userid' => 2, 'scores' => '{}', 'ratercomment' => '', 'timemodified' => time(),
+        ]);
+        return $sampleid;
+    }
+
+    /**
+     * A staff takedown ('manual') deletes the sample and its marks; pruning ('pruned') keeps it, because only
+     * the media goes and the transcript the sample reads stays.
+     *
+     * @return void
+     */
+    public function test_drop_media_manual_deletes_the_sample_and_pruned_keeps_it(): void {
+        global $DB;
+
+        $manual = $this->fs_recording($this->alice);
+        $pruned = $this->fs_recording($this->bob);
+        $manualsample = $this->attempt_sample((int) $manual->id);
+        $prunedsample = $this->attempt_sample((int) $pruned->id);
+
+        $row = $DB->get_record('presenterai_recording', ['id' => $manual->id], '*', MUST_EXIST);
+        $this->assertTrue(\mod_presenterai\local\recording_manager::drop_media($row, 'manual'));
+        $this->assertFalse($DB->record_exists('presenterai_calsample', ['id' => $manualsample]));
+        $this->assertSame(0, $DB->count_records('presenterai_calmark', ['sampleid' => $manualsample]));
+
+        $row = $DB->get_record('presenterai_recording', ['id' => $pruned->id], '*', MUST_EXIST);
+        $this->assertTrue(\mod_presenterai\local\recording_manager::drop_media($row, 'pruned'));
+        $this->assertTrue($DB->record_exists('presenterai_calsample', ['id' => $prunedsample]));
+        $this->assertSame(1, $DB->count_records('presenterai_calmark', ['sampleid' => $prunedsample]));
+        $this->assertSame('pruned', $DB->get_field('presenterai_recording', 'mediagonereason', ['id' => $pruned->id]));
+    }
+
+    /**
+     * Purging an activity removes attempt samples whose recording row was already gone, with their marks,
+     * and leaves generated samples.
+     *
+     * @return void
+     */
+    public function test_purge_instance_removes_orphaned_attempt_samples(): void {
+        global $DB;
+
+        $rec = $this->fs_recording($this->alice);
+        $orphan = $this->attempt_sample((int) $rec->id);
+        $DB->delete_records('presenterai_recording', ['id' => $rec->id]);
+        $generated = (int) $DB->insert_record('presenterai_calsample', (object) [
+            'presenteraiid' => $this->instance->id, 'kind' => 'generated', 'recordingid' => null,
+            'transcript' => 'A made up talk.', 'durationseconds' => 0, 'aistatus' => 'scored', 'airoute' => '',
+            'aimodel' => '', 'createdby' => 2, 'timecreated' => time(),
+        ]);
+
+        media_purger::purge_instance((int) $this->instance->id, media_purger::AIUSAGE_DELETE);
+
+        $this->assertFalse($DB->record_exists('presenterai_calsample', ['id' => $orphan]));
+        $this->assertSame(0, $DB->count_records('presenterai_calmark', ['sampleid' => $orphan]));
+        $this->assertTrue($DB->record_exists('presenterai_calsample', ['id' => $generated]));
+    }
 }

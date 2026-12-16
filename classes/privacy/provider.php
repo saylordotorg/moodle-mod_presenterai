@@ -137,6 +137,23 @@ class provider implements
             'privacy:metadata:presenterai_gatelog'
         );
 
+        // Calibrating the AI's scoring against instructors' own marks.
+        $collection->add_database_table(
+            'presenterai_calmark',
+            self::field_strings('presenterai_calmark', ['userid', 'scores', 'ratercomment', 'timemodified']),
+            'privacy:metadata:presenterai_calmark'
+        );
+        $collection->add_database_table(
+            'presenterai_calsample',
+            self::field_strings('presenterai_calsample', ['createdby', 'recordingid', 'aiscores', 'timecreated']),
+            'privacy:metadata:presenterai_calsample'
+        );
+        $collection->add_database_table(
+            'presenterai_calibration',
+            self::field_strings('presenterai_calibration', ['appliedby', 'timeapplied']),
+            'privacy:metadata:presenterai_calibration'
+        );
+
         $collection->add_database_table(
             'presenterai_migration_map',
             self::field_strings('presenterai_migration_map', ['sourcetable', 'sourceid', 'sourcesiteid', 'targetid',
@@ -208,6 +225,20 @@ class provider implements
             $params
         );
         $contextlist->add_from_sql(
+            $base . " JOIN {presenterai_calsample} cs ON cs.presenteraiid = cm.instance
+                      JOIN {presenterai_calmark} cmk ON cmk.sampleid = cs.id
+                     WHERE cmk.userid = :userid",
+            $params
+        );
+        $contextlist->add_from_sql(
+            $base . " JOIN {presenterai_calsample} cs ON cs.presenteraiid = cm.instance WHERE cs.createdby = :userid",
+            $params
+        );
+        $contextlist->add_from_sql(
+            $base . " JOIN {presenterai_calibration} cal ON cal.presenteraiid = cm.instance WHERE cal.appliedby = :userid",
+            $params
+        );
+        $contextlist->add_from_sql(
             "SELECT ctx.id
                FROM {context} ctx
               WHERE ctx.contextlevel = :system
@@ -257,6 +288,26 @@ class provider implements
               WHERE cm.id = :cmid AND u.userid > 0",
             $params
         );
+        $userlist->add_from_sql(
+            'userid',
+            "SELECT cmk.userid {$base}
+               JOIN {presenterai_calsample} cs ON cs.presenteraiid = cm.instance
+               JOIN {presenterai_calmark} cmk ON cmk.sampleid = cs.id
+              WHERE cm.id = :cmid AND cmk.userid > 0",
+            $params
+        );
+        $userlist->add_from_sql(
+            'createdby',
+            "SELECT cs.createdby {$base} JOIN {presenterai_calsample} cs ON cs.presenteraiid = cm.instance
+              WHERE cm.id = :cmid AND cs.createdby > 0",
+            $params
+        );
+        $userlist->add_from_sql(
+            'appliedby',
+            "SELECT cal.appliedby {$base} JOIN {presenterai_calibration} cal ON cal.presenteraiid = cm.instance
+              WHERE cm.id = :cmid AND cal.appliedby > 0",
+            $params
+        );
     }
 
     /**
@@ -299,6 +350,7 @@ class provider implements
 
             self::export_scores_given($context, $instanceid, $userid);
             self::export_aiusage($context, $instanceid, $userid);
+            self::export_calibration($context, $instanceid, $userid);
         }
     }
 
@@ -325,6 +377,17 @@ class provider implements
         }
 
         media_purger::purge_instance((int) $cm->instance, media_purger::AIUSAGE_DELETE);
+
+        // Every mark is some user's data. The generated samples and the calibration are the activity's own
+        // course material and stay, with nobody named on them.
+        $instanceid = (int) $cm->instance;
+        $sampleids = $DB->get_fieldset_select('presenterai_calsample', 'id', 'presenteraiid = :id', ['id' => $instanceid]);
+        foreach (array_chunk($sampleids, 500) as $chunk) {
+            [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED);
+            $DB->delete_records_select('presenterai_calmark', "sampleid {$insql}", $params);
+        }
+        $DB->set_field('presenterai_calsample', 'createdby', 0, ['presenteraiid' => $instanceid]);
+        $DB->set_field('presenterai_calibration', 'appliedby', 0, ['presenteraiid' => $instanceid]);
     }
 
     /**
@@ -398,6 +461,16 @@ class provider implements
                 AND recordingid IN (SELECT id FROM {presenterai_recording} WHERE presenteraiid = :instanceid)',
             ['userid' => $userid, 'instanceid' => $instanceid]
         );
+
+        // A rater's marks are theirs and go. A sample they created and a calibration they applied are the
+        // activity's course material, so they stay, with the user id set to 0 as graderid is.
+        $DB->delete_records_select(
+            'presenterai_calmark',
+            'userid = :userid AND sampleid IN (SELECT id FROM {presenterai_calsample} WHERE presenteraiid = :instanceid)',
+            ['userid' => $userid, 'instanceid' => $instanceid]
+        );
+        $DB->set_field('presenterai_calsample', 'createdby', 0, ['presenteraiid' => $instanceid, 'createdby' => $userid]);
+        $DB->set_field('presenterai_calibration', 'appliedby', 0, ['presenteraiid' => $instanceid, 'appliedby' => $userid]);
     }
 
     /**
@@ -446,6 +519,7 @@ class provider implements
             'timecreated' => transform::datetime($rec->timecreated),
             'scores' => self::scores_for($rec),
             'rejectedfeedback' => self::gatelog_for($rec),
+            'calibration_samples' => self::calibration_samples_for($rec),
         ];
         if ($hasmedia && (string) $rec->backend === store_factory::BACKEND_S3) {
             $data['media_note'] = get_string('privacy:export:s3media', 'mod_presenterai', display_size((int) $rec->sizebytes));
@@ -596,6 +670,93 @@ class provider implements
             [get_string('privacy:path:scoresgiven', 'mod_presenterai')],
             (object) ['scores' => $out]
         );
+    }
+
+    /**
+     * The AI's scores of any calibration sample an instructor took from this attempt.
+     *
+     * They were computed from the learner's speech, so they are the learner's data. The instructors' marks
+     * on the sample are the raters' data and are not exported here.
+     *
+     * @param \stdClass $rec The presenterai_recording row.
+     * @return array List of exportable sample objects.
+     */
+    private static function calibration_samples_for(\stdClass $rec): array {
+        global $DB;
+
+        $out = [];
+        foreach ($DB->get_records('presenterai_calsample', ['recordingid' => $rec->id], 'id ASC') as $sample) {
+            $out[] = (object) [
+                'aistatus' => $sample->aistatus,
+                'criteria' => self::criteria($sample->aiscores),
+                'timecreated' => transform::datetime($sample->timecreated),
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * What this user did in the activity's calibration: the marks they gave, the samples they made, what they applied.
+     *
+     * @param \context_module $context The module context.
+     * @param int $instanceid The activity instance id.
+     * @param int $userid The user.
+     * @return void
+     */
+    private static function export_calibration(\context_module $context, int $instanceid, int $userid): void {
+        global $DB;
+
+        $marks = $DB->get_records_sql(
+            "SELECT cmk.id, cmk.sampleid, cmk.scores, cmk.ratercomment, cmk.timemodified, cs.kind
+               FROM {presenterai_calmark} cmk
+               JOIN {presenterai_calsample} cs ON cs.id = cmk.sampleid
+              WHERE cs.presenteraiid = :instanceid AND cmk.userid = :userid
+           ORDER BY cmk.timemodified ASC, cmk.id ASC",
+            ['instanceid' => $instanceid, 'userid' => $userid]
+        );
+        $samples = $DB->get_records(
+            'presenterai_calsample',
+            ['presenteraiid' => $instanceid, 'createdby' => $userid],
+            'id ASC',
+            'id, kind, timecreated'
+        );
+        $applied = $DB->get_records(
+            'presenterai_calibration',
+            ['presenteraiid' => $instanceid, 'appliedby' => $userid],
+            'id ASC',
+            'id, active, timeapplied'
+        );
+        if (!$marks && !$samples && !$applied) {
+            return;
+        }
+
+        $data = (object) ['marks' => [], 'samples_created' => [], 'calibrations_applied' => []];
+        foreach ($marks as $mark) {
+            $levels = json_decode((string) $mark->scores, true);
+            $data->marks[] = (object) [
+                'sample' => (int) $mark->sampleid,
+                'kind' => $mark->kind,
+                'levels' => is_array($levels) ? $levels : [],
+                'ratercomment' => $mark->ratercomment,
+                'timemodified' => transform::datetime($mark->timemodified),
+            ];
+        }
+        foreach ($samples as $sample) {
+            $data->samples_created[] = (object) [
+                'sample' => (int) $sample->id,
+                'kind' => $sample->kind,
+                'timecreated' => transform::datetime($sample->timecreated),
+            ];
+        }
+        foreach ($applied as $row) {
+            $data->calibrations_applied[] = (object) [
+                'calibration' => (int) $row->id,
+                'active' => transform::yesno(!empty($row->active)),
+                'timeapplied' => transform::datetime($row->timeapplied),
+            ];
+        }
+        writer::with_context($context)->export_data([get_string('privacy:path:calibration', 'mod_presenterai')], $data);
     }
 
     /**

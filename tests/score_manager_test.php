@@ -414,6 +414,38 @@ final class score_manager_test extends \advanced_testcase {
     }
 
     /**
+     * decode_criteria reads the calibration keys, and only when the entry is marked calibrated.
+     *
+     * @return void
+     */
+    public function test_decode_criteria_reads_calibration_keys(): void {
+        $base = ['name' => 'Pace', 'score' => 4, 'max_score' => 5];
+        $decoded = score_manager::decode_criteria((object) ['scores' => json_encode([
+            $base + ['ai_score' => 5, 'calibrated' => true, 'calibrationid' => 7],
+            $base + ['ai_score' => 5],
+            $base + ['ai_score' => 5, 'calibrated' => 1],
+            $base + ['ai_score' => 9, 'calibrated' => true, 'calibrationid' => 7],
+            $base + ['ai_score' => 'x', 'calibrated' => true],
+            $base + ['ai_score' => 2.5, 'calibrated' => true],
+            $base + ['ai_score' => -1, 'calibrated' => true],
+            $base + ['ai_score' => 0, 'calibrated' => true, 'calibrationid' => 0],
+            $base + ['ai_score' => 1, 'calibrated' => true, 'calibrationid' => '7.9'],
+            $base + ['ai_score' => 1, 'calibrated' => true, 'calibrationid' => '12'],
+        ])]);
+        $this->assertSame(5, $decoded[0]['ai_score']);
+        $this->assertTrue($decoded[0]['calibrated']);
+        $this->assertSame(7, $decoded[0]['calibrationid']);
+        for ($i = 1; $i <= 6; $i++) {
+            $this->assertArrayNotHasKey('ai_score', $decoded[$i], (string) $i);
+            $this->assertArrayNotHasKey('calibrated', $decoded[$i], (string) $i);
+        }
+        $this->assertSame(0, $decoded[7]['ai_score']);
+        $this->assertArrayNotHasKey('calibrationid', $decoded[7]);
+        $this->assertArrayNotHasKey('calibrationid', $decoded[8]);
+        $this->assertSame(12, $decoded[9]['calibrationid']);
+    }
+
+    /**
      * Seven criteria as the scorer hands them over: five spoken, two visual and feedback only.
      *
      * @return array[]

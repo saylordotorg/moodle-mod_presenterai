@@ -40,6 +40,10 @@
  * here, and neither are clienttoken and uploadid, which belong to a page that
  * no longer exists.
  *
+ * Calibration: the active calibration and the generated samples are backed up whatever the userinfo setting
+ * says, with no user id. Attempt samples (they read a learner's transcript) and every mark (a rater's
+ * data) only travel with user data.
+ *
  * presenterai_gatelog is never backed up. It holds text the visual feedback
  * gate refused to show a learner, kept seven days for staff to tune the gate,
  * and a copy in a backup file would outlive that clock indefinitely.
@@ -102,6 +106,21 @@ class backup_presenterai_activity_structure_step extends backup_activity_structu
             'timecreated',
         ]);
 
+        // The applied calibration (the active row only) and the samples it was measured on. Generated samples
+        // and the calibration are course material and always travel; attempt samples and every mark come from
+        // people, so they travel only with user data. None of the user ids does without it.
+        $calibrations = new backup_nested_element('calibrations');
+        $calibration = new backup_nested_element('calibration', ['id'], [
+            'rubricid', 'rubrichash', 'route', 'model', 'mapping', 'stats', 'active', 'appliedby', 'timeapplied',
+        ]);
+        $calsamples = new backup_nested_element('calsamples');
+        $calsample = new backup_nested_element('calsample', ['id'], [
+            'kind', 'recordingid', 'transcript', 'durationseconds', 'aiscores', 'aistatus', 'airoute', 'aimodel',
+            'rubrichash', 'audiomodel', 'createdby', 'timecreated',
+        ]);
+        $calmarks = new backup_nested_element('calmarks');
+        $calmark = new backup_nested_element('calmark', ['id'], ['sampleid', 'userid', 'scores', 'ratercomment', 'timemodified']);
+
         $presenterai->add_child($topics);
         $topics->add_child($topic);
         $presenterai->add_child($rubrics);
@@ -110,6 +129,16 @@ class backup_presenterai_activity_structure_step extends backup_activity_structu
         $recordings->add_child($recording);
         $recording->add_child($scores);
         $scores->add_child($score);
+        // After the recordings, so an attempt sample finds its recording's new id on restore.
+        $presenterai->add_child($calibrations);
+        $calibrations->add_child($calibration);
+        $presenterai->add_child($calsamples);
+        $calsamples->add_child($calsample);
+        if ($userinfo) {
+            // Without user data there is no calmarks element at all, not even an empty one.
+            $calsample->add_child($calmarks);
+            $calmarks->add_child($calmark);
+        }
 
         $presenterai->set_source_table('presenterai', ['id' => backup::VAR_ACTIVITYID]);
         // Topics are the teacher's configuration, not user data, so they are
@@ -132,6 +161,35 @@ class backup_presenterai_activity_structure_step extends backup_activity_structu
                 [backup::VAR_PARENTID]
             );
             $score->set_source_table('presenterai_score', ['recordingid' => backup::VAR_PARENTID], 'id ASC');
+        }
+
+        if ($userinfo) {
+            $calibration->set_source_sql(
+                'SELECT * FROM {presenterai_calibration} WHERE presenteraiid = ? AND active = 1 ORDER BY id',
+                [backup::VAR_PARENTID]
+            );
+            $calsample->set_source_sql(
+                'SELECT * FROM {presenterai_calsample} WHERE presenteraiid = ? ORDER BY id',
+                [backup::VAR_PARENTID]
+            );
+            $calmark->set_source_table('presenterai_calmark', ['sampleid' => backup::VAR_PARENTID], 'id ASC');
+            $calibration->annotate_ids('user', 'appliedby');
+            $calsample->annotate_ids('user', 'createdby');
+            $calsample->annotate_ids('presenterai_recording', 'recordingid');
+            $calmark->annotate_ids('user', 'userid');
+        } else {
+            // No user ids, and no sample taken from an attempt.
+            $calibration->set_source_sql(
+                'SELECT id, rubricid, rubrichash, route, model, mapping, stats, active, 0 AS appliedby, timeapplied
+                   FROM {presenterai_calibration} WHERE presenteraiid = ? AND active = 1 ORDER BY id',
+                [backup::VAR_PARENTID]
+            );
+            $calsample->set_source_sql(
+                "SELECT id, kind, recordingid, transcript, durationseconds, aiscores, aistatus, airoute, aimodel,
+                        rubrichash, audiomodel, 0 AS createdby, timecreated
+                   FROM {presenterai_calsample} WHERE presenteraiid = ? AND kind = 'generated' ORDER BY id",
+                [backup::VAR_PARENTID]
+            );
         }
 
         $recording->annotate_ids('user', 'userid');

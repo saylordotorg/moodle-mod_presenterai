@@ -238,4 +238,45 @@ final class course_reset_test extends \advanced_testcase {
     public function test_form_defaults(): void {
         $this->assertSame(['reset_presenterai_recordings' => 1], presenterai_reset_course_form_defaults($this->course));
     }
+
+    /**
+     * Reset removes the attempt samples with their recordings, and keeps generated samples and the calibration.
+     *
+     * @return void
+     */
+    public function test_reset_removes_attempt_samples_and_keeps_generated_ones_and_the_calibration(): void {
+        global $DB;
+
+        $this->setAdminUser();
+        $rec = $this->work($this->graded);
+        $now = time();
+        $attempt = $DB->insert_record('presenterai_calsample', (object) [
+            'presenteraiid' => $this->graded->id, 'kind' => 'attempt', 'recordingid' => $rec->id,
+            'durationseconds' => 0, 'aistatus' => 'scored', 'airoute' => '', 'aimodel' => '',
+            'createdby' => 2, 'timecreated' => $now,
+        ]);
+        $generated = $DB->insert_record('presenterai_calsample', (object) [
+            'presenteraiid' => $this->graded->id, 'kind' => 'generated', 'transcript' => 'Made up.',
+            'durationseconds' => 0, 'aistatus' => 'scored', 'airoute' => '', 'aimodel' => '',
+            'createdby' => 2, 'timecreated' => $now,
+        ]);
+        foreach ([$attempt, $generated] as $sampleid) {
+            $DB->insert_record('presenterai_calmark', (object) [
+                'sampleid' => $sampleid, 'userid' => 2, 'scores' => '{}', 'ratercomment' => '', 'timemodified' => $now,
+            ]);
+        }
+        $calid = $DB->insert_record('presenterai_calibration', (object) [
+            'presenteraiid' => $this->graded->id, 'rubricid' => 0, 'rubrichash' => sha1('x'), 'route' => '',
+            'model' => '', 'mapping' => '{}', 'active' => 1, 'appliedby' => 2, 'timeapplied' => $now,
+        ]);
+
+        reset_course_userdata((object) ['id' => $this->course->id, 'reset_presenterai_recordings' => 1]);
+        $this->resetDebugging();
+
+        $this->assertFalse($DB->record_exists('presenterai_calsample', ['id' => $attempt]));
+        $this->assertSame(0, $DB->count_records('presenterai_calmark', ['sampleid' => $attempt]));
+        $this->assertTrue($DB->record_exists('presenterai_calsample', ['id' => $generated]));
+        $this->assertSame(1, $DB->count_records('presenterai_calmark', ['sampleid' => $generated]));
+        $this->assertSame(1, (int) $DB->get_field('presenterai_calibration', 'active', ['id' => $calid]));
+    }
 }

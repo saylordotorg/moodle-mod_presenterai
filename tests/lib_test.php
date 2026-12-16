@@ -182,6 +182,62 @@ final class lib_test extends \advanced_testcase {
     }
 
     /**
+     * Deleting an activity removes its calibration samples, marks and calibrations, and no other activity's.
+     *
+     * @return void
+     */
+    public function test_delete_instance_removes_calibration_rows(): void {
+        global $DB;
+        $this->resetAfterTest();
+
+        $course = $this->getDataGenerator()->create_course();
+        $user = $this->getDataGenerator()->create_user();
+        $doomed = $this->getDataGenerator()->create_module('presenterai', ['course' => $course->id]);
+        $kept = $this->getDataGenerator()->create_module('presenterai', ['course' => $course->id]);
+
+        $sampleids = [];
+        foreach ([$doomed, $kept] as $instance) {
+            $sampleids[$instance->id] = $DB->insert_record('presenterai_calsample', (object) [
+                'presenteraiid' => $instance->id,
+                'kind' => 'generated',
+                'durationseconds' => 30,
+                'aistatus' => 'pending',
+                'airoute' => '',
+                'aimodel' => '',
+                'createdby' => $user->id,
+                'timecreated' => time(),
+            ]);
+            $DB->insert_record('presenterai_calmark', (object) [
+                'sampleid' => $sampleids[$instance->id],
+                'userid' => $user->id,
+                'scores' => '{"clarity":3}',
+                'timemodified' => time(),
+            ]);
+            $DB->insert_record('presenterai_calibration', (object) [
+                'presenteraiid' => $instance->id,
+                'rubricid' => 0,
+                'rubrichash' => sha1('rubric'),
+                'route' => '',
+                'model' => '',
+                'mapping' => '{}',
+                'active' => 1,
+                'appliedby' => $user->id,
+                'timeapplied' => time(),
+            ]);
+        }
+
+        course_delete_module($doomed->cmid);
+
+        $this->assertFalse($DB->record_exists('presenterai_calsample', ['presenteraiid' => $doomed->id]));
+        $this->assertFalse($DB->record_exists('presenterai_calmark', ['sampleid' => $sampleids[$doomed->id]]));
+        $this->assertFalse($DB->record_exists('presenterai_calibration', ['presenteraiid' => $doomed->id]));
+
+        $this->assertTrue($DB->record_exists('presenterai_calsample', ['presenteraiid' => $kept->id]));
+        $this->assertTrue($DB->record_exists('presenterai_calmark', ['sampleid' => $sampleids[$kept->id]]));
+        $this->assertTrue($DB->record_exists('presenterai_calibration', ['presenteraiid' => $kept->id]));
+    }
+
+    /**
      * prepare_new_moduleinfo_data() for a PresenterAI in section 0.
      *
      * @param \stdClass $course The course.
@@ -213,5 +269,45 @@ final class lib_test extends \advanced_testcase {
 
         $this->assertFalse($DB->record_exists('presenterai_rubric', ['contextid' => $doomedctx->id]));
         $this->assertTrue($DB->record_exists('presenterai_rubric', ['id' => $keep]));
+    }
+
+    /**
+     * "Calibrate scoring" follows Rubrics in the settings menu, for holders of mod/presenterai:calibrate only.
+     *
+     * @covers ::presenterai_extend_settings_navigation
+     * @return void
+     */
+    public function test_navigation_adds_calibrate_for_the_capability_only(): void {
+        global $DB;
+        $this->resetAfterTest();
+
+        $course = $this->getDataGenerator()->create_course();
+        $instance = $this->getDataGenerator()->create_module('presenterai', ['course' => $course->id]);
+        $cm = get_fast_modinfo($course)->get_cm($instance->cmid);
+        $ctx = \context_module::instance($cm->id);
+        $teacher = $this->getDataGenerator()->create_and_enrol($course, 'editingteacher');
+        $this->setUser($teacher);
+
+        $keys = function () use ($course, $cm, $ctx): array {
+            $page = new \moodle_page();
+            $page->set_url('/mod/presenterai/view.php', ['id' => $cm->id]);
+            $page->set_cm($cm, $course);
+            $page->set_context($ctx);
+            $node = \navigation_node::create('Activity', null, \navigation_node::TYPE_SETTING, null, 'modulesettings');
+            presenterai_extend_settings_navigation(new \settings_navigation($page), $node);
+            return $node->children->get_key_list();
+        };
+
+        $list = $keys();
+        $this->assertContains('mod_presenterai_calibrate', $list);
+        $this->assertSame(
+            array_search('mod_presenterai_rubrics', $list, true) + 1,
+            array_search('mod_presenterai_calibrate', $list, true)
+        );
+
+        $roleid = (int) $DB->get_field('role', 'id', ['shortname' => 'editingteacher']);
+        assign_capability('mod/presenterai:calibrate', CAP_PROHIBIT, $roleid, $ctx->id, true);
+        accesslib_clear_all_caches_for_unit_testing();
+        $this->assertNotContains('mod_presenterai_calibrate', $keys());
     }
 }

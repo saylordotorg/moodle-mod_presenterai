@@ -180,6 +180,53 @@ final class report_page_test extends \advanced_testcase {
     }
 
     /**
+     * The AI % carries a marker only when a calibration adjusted the AI score behind it.
+     *
+     * @return void
+     */
+    public function test_ai_percentage_marker_for_an_adjusted_score(): void {
+        global $DB, $PAGE;
+
+        $now = time();
+        $plain = $this->recording($this->ada, ['attemptnumber' => 1]);
+        $this->score($plain, 'ai', 3, 4, $now);
+        $adjusted = $this->recording($this->alan, ['attemptnumber' => 1]);
+        $id = $this->score($adjusted, 'ai', 4, 5, $now);
+        $DB->set_field('presenterai_score', 'scores', json_encode([
+            ['name' => 'Content', 'score' => 4, 'max_score' => 5, 'feedback' => '', 'assessed' => true,
+                'ai_score' => 5, 'calibrated' => true, 'calibrationid' => 3],
+        ]), ['id' => $id]);
+
+        $rows = $this->by_user($this->export((int) $this->teacher->id));
+        $this->assertFalse($rows[(int) $this->ada->id]['aiadjusted']);
+        $this->assertTrue($rows[(int) $this->alan->id]['aiadjusted']);
+        $alan = $rows[(int) $this->alan->id];
+        $marker = get_string('calibration_adjusted_marker', 'mod_presenterai');
+        $help = get_string('calibration_adjusted_marker_help', 'mod_presenterai');
+        $this->assertSame($marker, $alan['adjustedmarker']);
+        $this->assertSame($help, $alan['adjustedhelp']);
+
+        // Rendered: one marker, for the adjusted row only, with its hidden explanation, and the legend under
+        // the table, which also starts with the marker.
+        $data = $this->export((int) $this->teacher->id);
+        $this->assertTrue($data['hasadjusted']);
+        $html = $PAGE->get_renderer('core')->render_from_template('mod_presenterai/report', $data);
+        $legend = get_string('calibration_adjusted_legend', 'mod_presenterai');
+        $this->assertStringStartsWith($marker, $legend);
+        $this->assertSame(2, substr_count($html, $marker));
+        $this->assertSame(1, substr_count($html, $legend));
+        $this->assertStringContainsString('<span class="accesshide">' . $help . '</span>', $html);
+
+        // No adjusted row, no legend.
+        $DB->set_field('presenterai_score', 'scores', '[]', ['id' => $id]);
+        $data = $this->export((int) $this->teacher->id);
+        $this->assertFalse($data['hasadjusted']);
+        $html = $PAGE->get_renderer('core')->render_from_template('mod_presenterai/report', $data);
+        $this->assertStringNotContainsString($legend, $html);
+        $this->assertStringNotContainsString($marker, $html);
+    }
+
+    /**
      * AI % and teacher % come from the latest attempt; overall % from the aggregate.
      *
      * @return void

@@ -36,6 +36,9 @@ use mod_presenterai\task\delete_orphaned_media;
  * cannot be deleted now is handed to delete_orphaned_media, which keeps trying
  * after the rows are gone. Nothing logged here names a key or a URL.
  *
+ * The attempt samples taken from a purged attempt, and the marks on them, go with it
+ * (calibration_samples::delete_for_recordings()).
+ *
  * Unlike recording_manager::drop_media(), which keeps the attempt and records
  * why its media went, this removes the attempt itself. The attempt is no
  * longer the learner's to keep: they asked for it to go, or the course was
@@ -121,6 +124,10 @@ final class media_purger {
         $DB->delete_records_select('presenterai_score', "recordingid {$insql}", $params);
         $DB->delete_records_select('presenterai_gatelog', "recordingid {$insql}", $params);
 
+        // Calibration samples taken from these attempts hold the learner's words and the AI's scores of
+        // them, and their marks are about the same speech, so they go with the attempt.
+        calibration_samples::delete_for_recordings($ids);
+
         // Step e: spend rows: removed for a privacy request, kept without a person for a reset.
         if ($aiusagemode === self::AIUSAGE_DELETE) {
             $DB->delete_records_select('presenterai_aiusage', "recordingid {$insql}", $params);
@@ -144,6 +151,9 @@ final class media_purger {
 
         self::check_mode($aiusagemode);
         self::purge_where('presenteraiid = :presenteraiid', ['presenteraiid' => $presenteraiid], $aiusagemode);
+
+        // Any attempt sample whose recording row was already gone is the same learner's data.
+        calibration_samples::delete_attempt_samples($presenteraiid);
 
         // Spend rows that never had a recording, such as a deck render.
         if ($aiusagemode === self::AIUSAGE_DELETE) {

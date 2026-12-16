@@ -58,6 +58,18 @@ class rate_limiter {
     /** @var int Scoring window, seconds. */
     public const SCORE_WINDOW = 3600;
 
+    /** @var int Calibration sample scoring calls allowed per window. */
+    public const CALSCORE_MAX = 40;
+
+    /** @var int Calibration sample scoring window, seconds. */
+    public const CALSCORE_WINDOW = 3600;
+
+    /** @var int Calibration sample generation calls allowed per window. */
+    public const CALGENERATE_MAX = 2;
+
+    /** @var int Calibration sample generation window, seconds. */
+    public const CALGENERATE_WINDOW = 3600;
+
     /** @var int|null Test clock. */
     private static ?int $testnow = null;
 

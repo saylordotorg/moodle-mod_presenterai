@@ -233,6 +233,62 @@ final class view_page_test extends \advanced_testcase {
     }
 
     /**
+     * A learner's page, the latest card and the exported context never carry the AI's level before calibration.
+     *
+     * @return void
+     */
+    public function test_learner_view_never_contains_ai_score(): void {
+        global $DB, $PAGE;
+
+        $this->require_other_slices();
+        $this->resetAfterTest();
+        [$course, $instance, $context, $student, $teacher] = $this->setup_activity();
+        $generator = $this->getDataGenerator()->get_plugin_generator('mod_presenterai');
+        $rec = $generator->create_recording(['presenteraiid' => $instance->id, 'userid' => $student->id, 'storagekey' => 'a.webm']);
+        $calid = $DB->insert_record('presenterai_calibration', (object) [
+            'presenteraiid' => $instance->id, 'rubrichash' => str_repeat('a', 40), 'route' => '', 'model' => '', 'mapping' => '{}',
+            'active' => 1, 'appliedby' => 2, 'timeapplied' => time(),
+        ]);
+        $score = $generator->create_score([
+            'recordingid' => $rec->id, 'origin' => 'ai',
+            'scores' => json_encode([
+                ['name' => 'Content', 'score' => 4, 'max_score' => 5, 'feedback' => 'MARKERFEEDBACK', 'assessed' => true,
+                    'level' => 'Proficient', 'ai_score' => 5, 'calibrated' => true, 'calibrationid' => $calid],
+            ]),
+            'rawsum' => 4, 'rawmax' => 5, 'overallpct' => 80.00,
+        ]);
+        // Control: the stored score does carry the AI's level, so the absence checks below mean something.
+        $stored = \mod_presenterai\local\score_manager::decode_criteria($score)[0];
+        $this->assertSame(5, $stored['ai_score']);
+        $this->assertTrue($stored['calibrated']);
+        $this->assertSame((int) $calid, $stored['calibrationid']);
+
+        $page = new view_page(
+            $DB->get_record('presenterai', ['id' => $instance->id], '*', MUST_EXIST),
+            $course,
+            $context,
+            (int) $student->id
+        );
+        $this->setUser($student);
+        $renderer = $PAGE->get_renderer('core');
+        $data = $page->export_for_template($renderer);
+        $outputs = [
+            'context' => json_encode($data),
+            'attempts list' => $renderer->render_from_template('mod_presenterai/attempts', $data['attempts']),
+            'latest card' => $renderer->render_from_template('mod_presenterai/latest', $page->latest_card()),
+            'fragment' => mod_presenterai_output_fragment_latest(['context' => $context]),
+        ];
+        foreach ($outputs as $where => $text) {
+            $this->assertStringContainsString('MARKERFEEDBACK', $text, "The adjusted criterion is rendered in the $where.");
+            foreach (['ai_score', 'calibrat', 'AI gave'] as $forbidden) {
+                $this->assertStringNotContainsString($forbidden, $text, "$forbidden leaked into the $where.");
+            }
+        }
+        $criterion = $data['attempts']['rows'][0]['feedback']['criteria'][0];
+        $this->assertStringContainsString('4 of 5', $criterion['scoretext']);
+    }
+
+    /**
      * A grade item hidden in the gradebook hides the score and feedback in the attempt list too.
      *
      * @return void

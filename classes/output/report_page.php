@@ -116,6 +116,7 @@ final class report_page implements \renderable, \templatable {
             'graded' => (int) $this->instance->grade !== 0,
             'groupselector' => $this->groupselector,
             'hasrows' => !empty($rows),
+            'hasadjusted' => in_array(true, array_column($rows, 'aiadjusted'), true),
             'rows' => $rows,
             'hasheld' => $held > 0,
             'heldtext' => $held > 0 ? get_string('report_heldcount', 'mod_presenterai', $held) : '',
@@ -278,12 +279,30 @@ final class report_page implements \renderable, \templatable {
             'latestattempt' => $latestfinished ? (string) (int) $latestfinished->attemptnumber : '-',
             'length' => $latest ? attempt_row::duration((int) $latest->durationseconds) : '-',
             'aipct' => self::pct(isset($ai[$latestid]) ? $ai[$latestid]->overallpct : null),
+            'aiadjusted' => isset($ai[$latestid]) && $ai[$latestid]->overallpct !== null && self::is_adjusted($ai[$latestid]),
+            'adjustedmarker' => get_string('calibration_adjusted_marker', 'mod_presenterai'),
+            'adjustedhelp' => get_string('calibration_adjusted_marker_help', 'mod_presenterai'),
             'teacherpct' => self::pct(isset($teacher[$latestid]) ? $teacher[$latestid]->overallpct : null),
             'finalpct' => self::pct($aggregate['pct'] ?? null),
             'spend' => get_string('report_spendvalue', 'mod_presenterai', format_float($microcents / 1e8, 2)),
             'gradeurl' => ($cangrade && $latestfinished) ? $this->grade_url($latestfinished) : '',
             'attemptlinks' => $attemptlinks,
         ];
+    }
+
+    /**
+     * Whether a calibration adjusted at least one criterion of an AI score.
+     *
+     * @param \stdClass $score A presenterai_score row, already loaded by the report.
+     * @return bool
+     */
+    private static function is_adjusted(\stdClass $score): bool {
+        foreach (score_manager::decode_criteria($score) as $criterion) {
+            if (!empty($criterion['calibrated'])) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

@@ -40,9 +40,10 @@
     * graded - Whether the activity has a grade.
     * groupselector - The group menu, HTML, or empty.
     * hasrows - Whether there are any learners to show.
+    * hasadjusted - Whether any row's AI percentage carries the "(adjusted)" marker, which shows the legend.
     * rows - List of rows: userid, fullname, hasattempt, status, attempts,
-      latestattempt, length, aipct, teacherpct, finalpct, spend, gradeurl and
-      attemptlinks (label, url, aria, inreview).
+      latestattempt, length, aipct, aiadjusted, adjustedmarker, adjustedhelp, teacherpct,
+      finalpct, spend, gradeurl and attemptlinks (label, url, aria, inreview).
 
     Example context (json):
     {
@@ -53,6 +54,7 @@
         "heldtext": "1 attempt is awaiting your review.",
         "releaseallurl": "https://example.com/mod/presenterai/report.php?id=12&action=releaseall",
         "hasrows": true,
+        "hasadjusted": false,
         "rows": [
             {
                 "userid": 5,
@@ -63,6 +65,9 @@
                 "latestattempt": "2",
                 "length": "6:12",
                 "aipct": "",
+                "aiadjusted": false,
+                "adjustedmarker": "(adjusted)",
+                "adjustedhelp": "A calibration adjusted this AI score. Open the attempt to see what the AI gave.",
                 "teacherpct": "80.00%",
                 "finalpct": "80.00%",
                 "spend": "$0.00",
@@ -132,7 +137,7 @@
                     <td>{{attempts}}</td>
                     <td>{{latestattempt}}</td>
                     <td>{{length}}</td>
-                    <td>{{aipct}}</td>
+                    <td>{{aipct}}{{#aiadjusted}} <small class="text-muted">{{adjustedmarker}}<span class="accesshide">{{adjustedhelp}}</span></small>{{/aiadjusted}}</td>
                     <td>{{teacherpct}}</td>
                     <td>{{finalpct}}</td>
                     <td>{{spend}}</td>
@@ -146,5 +151,8 @@
             </tbody>
         </table>
     </div>
+    {{#hasadjusted}}
+    <p class="small text-muted mod-presenterai-report-legend">{{#str}}calibration_adjusted_legend, mod_presenterai{{/str}}</p>
+    {{/hasadjusted}}
     {{/hasrows}}
 </div>
