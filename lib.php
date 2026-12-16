@@ -181,6 +181,15 @@ function presenterai_delete_instance($id) {
 
     \mod_presenterai\local\topic_manager::delete_all((int) $id);
 
+    // Calibration: the marks hang off the samples, so they go first.
+    $sampleids = $DB->get_fieldset_select('presenterai_calsample', 'id', 'presenteraiid = :id', ['id' => $id]);
+    if (!empty($sampleids)) {
+        [$insql, $inparams] = $DB->get_in_or_equal($sampleids, SQL_PARAMS_NAMED, 'sid');
+        $DB->delete_records_select('presenterai_calmark', "sampleid {$insql}", $inparams);
+    }
+    $DB->delete_records('presenterai_calsample', ['presenteraiid' => $id]);
+    $DB->delete_records('presenterai_calibration', ['presenteraiid' => $id]);
+
     // Rubrics defined in this activity's own context go with it. Course and
     // category rubrics belong to their contexts and stay.
     $cm = get_coursemodule_from_instance('presenterai', $id, 0, false, IGNORE_MISSING);

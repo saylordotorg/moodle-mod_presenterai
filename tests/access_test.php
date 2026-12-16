@@ -407,6 +407,21 @@ final class access_test extends \advanced_testcase {
     }
 
     /**
+     * Only editing teachers (and managers) calibrate; a non-editing teacher and a learner don't.
+     *
+     * @return void
+     */
+    public function test_calibrate_capability_archetypes(): void {
+        $generator = $this->getDataGenerator();
+        $editing = $generator->create_and_enrol($this->course, 'editingteacher');
+
+        $this->assertTrue(has_capability('mod/presenterai:calibrate', $this->context, $editing));
+        $this->assertTrue(has_capability('mod/presenterai:calibrate', $this->context, $this->manager));
+        $this->assertFalse(has_capability('mod/presenterai:calibrate', $this->context, $this->teacher));
+        $this->assertFalse(has_capability('mod/presenterai:calibrate', $this->context, $this->owner));
+    }
+
+    /**
      * The id of an archetype role.
      *
      * @param string $shortname Role shortname.

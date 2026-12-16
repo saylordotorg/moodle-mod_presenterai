@@ -463,6 +463,7 @@ $string['presentationtype_informative'] = 'Public speaking: informative';
 $string['presentationtype_persuasive'] = 'Public speaking: persuasive';
 $string['presentationtype_practice'] = 'Introduction or practice';
 $string['presenterai:addinstance'] = 'Add a new PresenterAI activity';
+$string['presenterai:calibrate'] = 'Calibrate AI scoring against instructor scores';
 $string['presenterai:deleteanyrecording'] = 'Delete any recording';
 $string['presenterai:deleteownmedia'] = 'Delete the media of your own recording';
 $string['presenterai:downloadany'] = 'Download other people\'s recordings';

@@ -182,6 +182,62 @@ final class lib_test extends \advanced_testcase {
     }
 
     /**
+     * Deleting an activity removes its calibration samples, marks and calibrations, and no other activity's.
+     *
+     * @return void
+     */
+    public function test_delete_instance_removes_calibration_rows(): void {
+        global $DB;
+        $this->resetAfterTest();
+
+        $course = $this->getDataGenerator()->create_course();
+        $user = $this->getDataGenerator()->create_user();
+        $doomed = $this->getDataGenerator()->create_module('presenterai', ['course' => $course->id]);
+        $kept = $this->getDataGenerator()->create_module('presenterai', ['course' => $course->id]);
+
+        $sampleids = [];
+        foreach ([$doomed, $kept] as $instance) {
+            $sampleids[$instance->id] = $DB->insert_record('presenterai_calsample', (object) [
+                'presenteraiid' => $instance->id,
+                'kind' => 'generated',
+                'durationseconds' => 30,
+                'aistatus' => 'pending',
+                'airoute' => '',
+                'aimodel' => '',
+                'createdby' => $user->id,
+                'timecreated' => time(),
+            ]);
+            $DB->insert_record('presenterai_calmark', (object) [
+                'sampleid' => $sampleids[$instance->id],
+                'userid' => $user->id,
+                'scores' => '{"clarity":3}',
+                'timemodified' => time(),
+            ]);
+            $DB->insert_record('presenterai_calibration', (object) [
+                'presenteraiid' => $instance->id,
+                'rubricid' => 0,
+                'rubrichash' => sha1('rubric'),
+                'route' => '',
+                'model' => '',
+                'mapping' => '{}',
+                'active' => 1,
+                'appliedby' => $user->id,
+                'timeapplied' => time(),
+            ]);
+        }
+
+        course_delete_module($doomed->cmid);
+
+        $this->assertFalse($DB->record_exists('presenterai_calsample', ['presenteraiid' => $doomed->id]));
+        $this->assertFalse($DB->record_exists('presenterai_calmark', ['sampleid' => $sampleids[$doomed->id]]));
+        $this->assertFalse($DB->record_exists('presenterai_calibration', ['presenteraiid' => $doomed->id]));
+
+        $this->assertTrue($DB->record_exists('presenterai_calsample', ['presenteraiid' => $kept->id]));
+        $this->assertTrue($DB->record_exists('presenterai_calmark', ['sampleid' => $sampleids[$kept->id]]));
+        $this->assertTrue($DB->record_exists('presenterai_calibration', ['presenteraiid' => $kept->id]));
+    }
+
+    /**
      * prepare_new_moduleinfo_data() for a PresenterAI in section 0.
      *
      * @param \stdClass $course The course.
