@@ -533,6 +533,8 @@ final class calibrate_page_test extends \advanced_testcase {
             'kind' => calibration_samples::KIND_GENERATED,
             'durationseconds' => 0,
             'aistatus' => calibration_samples::STATUS_FAILED,
+            'airoute' => '',
+            'aimodel' => '',
             'createdby' => $this->teacher->id,
             'timecreated' => time(),
         ]);
@@ -831,6 +833,8 @@ final class calibrate_page_test extends \advanced_testcase {
             'kind' => calibration_samples::KIND_GENERATED,
             'durationseconds' => 0,
             'aistatus' => calibration_samples::STATUS_GENERATING,
+            'airoute' => '',
+            'aimodel' => '',
             'createdby' => $this->teacher->id,
             'timecreated' => time() - 3600,
         ]);

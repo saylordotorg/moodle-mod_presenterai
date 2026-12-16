@@ -159,7 +159,8 @@ final class grade_page_test extends \advanced_testcase {
         $criterion = ['name' => 'Content', 'score' => 4, 'max_score' => 5, 'feedback' => 'Clear.', 'assessed' => true];
         if ($adjusted) {
             $calid = $DB->insert_record('presenterai_calibration', (object) [
-                'presenteraiid' => $this->instance->id, 'rubrichash' => str_repeat('a', 40), 'mapping' => '{}',
+                'presenteraiid' => $this->instance->id, 'rubrichash' => str_repeat('a', 40), 'route' => '', 'model' => '',
+                'mapping' => '{}',
                 'active' => 1, 'appliedby' => 2, 'timeapplied' => $applied,
             ]);
             $criterion += ['ai_score' => 5, 'calibrated' => true, 'calibrationid' => $calid];

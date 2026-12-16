@@ -296,8 +296,8 @@ function xmldb_presenterai_upgrade($oldversion) {
             $table->add_field('durationseconds', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
             $table->add_field('aiscores', XMLDB_TYPE_TEXT, null, null, null, null, null);
             $table->add_field('aistatus', XMLDB_TYPE_CHAR, '12', null, XMLDB_NOTNULL, null, 'pending');
-            $table->add_field('airoute', XMLDB_TYPE_CHAR, '20', null, XMLDB_NOTNULL, null, '');
-            $table->add_field('aimodel', XMLDB_TYPE_CHAR, '100', null, XMLDB_NOTNULL, null, '');
+            $table->add_field('airoute', XMLDB_TYPE_CHAR, '20', null, XMLDB_NOTNULL, null, null);
+            $table->add_field('aimodel', XMLDB_TYPE_CHAR, '100', null, XMLDB_NOTNULL, null, null);
             $table->add_field('rubrichash', XMLDB_TYPE_CHAR, '40', null, null, null, null);
             $table->add_field('createdby', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
             $table->add_field('timecreated', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
@@ -326,8 +326,8 @@ function xmldb_presenterai_upgrade($oldversion) {
             $table->add_field('presenteraiid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
             $table->add_field('rubricid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
             $table->add_field('rubrichash', XMLDB_TYPE_CHAR, '40', null, XMLDB_NOTNULL, null, null);
-            $table->add_field('route', XMLDB_TYPE_CHAR, '20', null, XMLDB_NOTNULL, null, '');
-            $table->add_field('model', XMLDB_TYPE_CHAR, '100', null, XMLDB_NOTNULL, null, '');
+            $table->add_field('route', XMLDB_TYPE_CHAR, '20', null, XMLDB_NOTNULL, null, null);
+            $table->add_field('model', XMLDB_TYPE_CHAR, '100', null, XMLDB_NOTNULL, null, null);
             $table->add_field('mapping', XMLDB_TYPE_TEXT, null, null, XMLDB_NOTNULL, null, null);
             $table->add_field('stats', XMLDB_TYPE_TEXT, null, null, null, null, null);
             $table->add_field('active', XMLDB_TYPE_INTEGER, '1', null, XMLDB_NOTNULL, null, '0');

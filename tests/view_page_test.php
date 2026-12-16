@@ -246,7 +246,7 @@ final class view_page_test extends \advanced_testcase {
         $generator = $this->getDataGenerator()->get_plugin_generator('mod_presenterai');
         $rec = $generator->create_recording(['presenteraiid' => $instance->id, 'userid' => $student->id, 'storagekey' => 'a.webm']);
         $calid = $DB->insert_record('presenterai_calibration', (object) [
-            'presenteraiid' => $instance->id, 'rubrichash' => str_repeat('a', 40), 'mapping' => '{}',
+            'presenteraiid' => $instance->id, 'rubrichash' => str_repeat('a', 40), 'route' => '', 'model' => '', 'mapping' => '{}',
             'active' => 1, 'appliedby' => 2, 'timeapplied' => time(),
         ]);
         $score = $generator->create_score([

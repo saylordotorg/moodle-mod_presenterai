@@ -414,7 +414,7 @@ final class attempt_row_test extends \advanced_testcase {
         ]);
         $applied = mktime(12, 0, 0, 3, 5, 2026);
         $calid = $DB->insert_record('presenterai_calibration', (object) [
-            'presenteraiid' => $instance->id, 'rubrichash' => str_repeat('a', 40), 'mapping' => '{}',
+            'presenteraiid' => $instance->id, 'rubrichash' => str_repeat('a', 40), 'route' => '', 'model' => '', 'mapping' => '{}',
             'active' => 1, 'appliedby' => 2, 'timeapplied' => $applied,
         ]);
         $score = $generator->get_plugin_generator('mod_presenterai')->create_score([

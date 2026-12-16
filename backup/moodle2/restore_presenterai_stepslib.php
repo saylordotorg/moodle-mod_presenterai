@@ -251,6 +251,9 @@ class restore_presenterai_activity_structure_step extends restore_activity_struc
         $data->presenteraiid = $this->get_new_parentid('presenterai');
         $data->rubricid = $this->restored_rubricid((int) ($data->rubricid ?? 0)) ?? 0;
         $data->appliedby = $this->restored_userid((int) ($data->appliedby ?? 0));
+        // NOT NULL with no default: a backup without them still inserts ''.
+        $data->route = (string) ($data->route ?? '');
+        $data->model = (string) ($data->model ?? '');
 
         $newid = $DB->insert_record('presenterai_calibration', $data);
         $this->set_mapping('presenterai_calibration', $oldid, $newid);
@@ -281,6 +284,9 @@ class restore_presenterai_activity_structure_step extends restore_activity_struc
         }
         $data->presenteraiid = $this->get_new_parentid('presenterai');
         $data->createdby = $this->restored_userid((int) ($data->createdby ?? 0));
+        // NOT NULL with no default: a backup without them still inserts ''.
+        $data->airoute = (string) ($data->airoute ?? '');
+        $data->aimodel = (string) ($data->aimodel ?? '');
         if ((string) $data->kind === 'attempt') {
             $recordingid = !empty($data->recordingid) ? $this->get_mappingid('presenterai_recording', $data->recordingid) : 0;
             if (!$recordingid) {

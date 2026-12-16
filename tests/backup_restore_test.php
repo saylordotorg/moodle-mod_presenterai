@@ -236,9 +236,15 @@ final class backup_restore_test extends \advanced_testcase {
      * @param \stdClass $course The course to back up.
      * @param bool $othersite Pretend the backup came from another site, by changing its site hash.
      * @param bool $activityuserinfo False to restore the users but not this activity's user data.
+     * @param callable|null $edit Given the extracted backup's directory, to change it before the restore.
      * @return int The new course id.
      */
-    private function backup_and_restore_with_users(\stdClass $course, bool $othersite = false, bool $activityuserinfo = true): int {
+    private function backup_and_restore_with_users(
+        \stdClass $course,
+        bool $othersite = false,
+        bool $activityuserinfo = true,
+        ?callable $edit = null
+    ): int {
         global $CFG, $USER;
 
         $CFG->backup_file_logger_level = backup::LOG_NONE;
@@ -267,6 +273,9 @@ final class backup_restore_test extends \advanced_testcase {
                 $xml
             );
             file_put_contents($path . '/moodle_backup.xml', $xml);
+        }
+        if ($edit !== null) {
+            $edit($path);
         }
 
         $newcourseid = restore_dbops::create_new_course($course->fullname, $course->shortname . '_u', $course->category);
@@ -1144,5 +1153,42 @@ final class backup_restore_test extends \advanced_testcase {
             }
         }
         $this->assertEqualsCanonicalizing(['mapped', 'stripped'], array_keys($seen));
+    }
+
+    /**
+     * A backup whose calibration rows lack the route and model elements still restores, with '' in those
+     * NOT NULL columns, which have no default.
+     *
+     * @return void
+     */
+    public function test_restore_without_route_and_model_elements_inserts_empty_strings(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        [$course, $instance, $context, , , $teacher, , , $fsrec] = $this->course_with_learner_work();
+        $this->calibration_rows($instance, $context, $teacher, $fsrec);
+        $stripped = 0;
+        $edit = function (string $path) use (&$stripped): void {
+            foreach (glob($path . '/activities/presenterai_*/presenterai.xml') as $file) {
+                $xml = preg_replace('~\s*<(airoute|aimodel|route|model)>[^<]*</\1>~', '', file_get_contents($file), -1, $count);
+                $stripped += $count;
+                file_put_contents($file, $xml);
+            }
+        };
+
+        $newcourseid = $this->backup_and_restore_with_users($course, false, true, $edit);
+
+        $this->assertGreaterThan(0, $stripped);
+        $restored = $DB->get_record('presenterai', ['course' => $newcourseid], '*', MUST_EXIST);
+        $cal = $DB->get_record('presenterai_calibration', ['presenteraiid' => $restored->id], '*', MUST_EXIST);
+        $this->assertSame('', $cal->route);
+        $this->assertSame('', $cal->model);
+        $samples = $DB->get_records('presenterai_calsample', ['presenteraiid' => $restored->id]);
+        $this->assertNotEmpty($samples);
+        foreach ($samples as $sample) {
+            $this->assertSame('', $sample->airoute);
+            $this->assertSame('', $sample->aimodel);
+        }
     }
 }
