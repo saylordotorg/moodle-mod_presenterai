@@ -88,6 +88,7 @@ Switching is not a migration. No recording moves and none stops working. Do not 
 $string['backendfs'] = 'Moodle file storage';
 $string['backends3'] = 'S3 compatible bucket';
 $string['cachedef_ratelimit'] = 'Per user counts of AI calls, for rate limiting';
+$string['calibration_generate_task'] = 'Write calibration sample speeches';
 $string['calibration_score_task'] = 'Score a calibration sample';
 $string['calibration_unavailable_core'] = 'Calibration isn\'t available while scoring runs on Moodle core AI, because the plugin can\'t tell which model scored.';
 $string['card_failed_note'] = 'This attempt couldn\'t be scored automatically. It doesn\'t count toward your attempts, so you can record again.';
