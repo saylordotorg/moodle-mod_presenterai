@@ -19,8 +19,10 @@ namespace mod_presenterai\task;
 /**
  * Score one calibration sample with the scoring model, off the web request.
  *
- * Custom data: {sampleid: int}. A sample never gets a score row; the work is
- * calibration_samples::score().
+ * Custom data: {sampleid: int}, plus deferrals: int on a task queued again because the
+ * rate limiter was refusing it (the running task's own row would suppress an identical
+ * one, so the count also keeps the new task distinct). A sample never gets a score row;
+ * the work is calibration_samples::score().
  *
  * @package    mod_presenterai
  * @copyright  2026 Saylor Academy
@@ -34,12 +36,17 @@ class score_calibration_sample extends \core\task\adhoc_task {
      *
      * @param int $sampleid The calibration sample id.
      * @param int $runat When to run, a timestamp; 0 for as soon as possible.
+     * @param int $deferrals How many times a rate limit has already deferred this sample.
      * @return void
      */
-    public static function queue(int $sampleid, int $runat = 0): void {
+    public static function queue(int $sampleid, int $runat = 0, int $deferrals = 0): void {
         $task = new self();
         $task->set_component('mod_presenterai');
-        $task->set_custom_data(['sampleid' => $sampleid]);
+        $data = ['sampleid' => $sampleid];
+        if ($deferrals > 0) {
+            $data['deferrals'] = $deferrals;
+        }
+        $task->set_custom_data($data);
         if ($runat > 0) {
             $task->set_next_run_time($runat);
         }
@@ -58,6 +65,9 @@ class score_calibration_sample extends \core\task\adhoc_task {
     /**
      * Score the sample named in the custom data.
      *
+     * Transient failures are retried while the backoff is young, as for a recording: from the
+     * fail delay score_recording::RETRY_UNTIL_DELAY on, the sample is failed instead.
+     *
      * @return void
      */
     public function execute() {
@@ -66,6 +76,7 @@ class score_calibration_sample extends \core\task\adhoc_task {
         if ($sampleid <= 0) {
             return;
         }
-        \mod_presenterai\local\calibration_samples::score($sampleid);
+        $mayretry = $this->get_fail_delay() < score_recording::RETRY_UNTIL_DELAY;
+        \mod_presenterai\local\calibration_samples::score($sampleid, $mayretry, (int) ($data->deferrals ?? 0));
     }
 }

@@ -204,6 +204,12 @@ final class scorer {
             throw new ai_exception('bad_response', false, 'No criterion left to score.');
         }
 
+        // Before the slides and the visual block, so an attempt with nothing for the model to score
+        // fails without any AI call, as it always has.
+        if (empty(self::split_code_scored($prompted, $instance)['asked'])) {
+            throw new ai_exception('bad_response', false, 'No criterion left to score.');
+        }
+
         $slides = slide_context::build($rec, $instance, $ctx, $course);
         $visualblock = '';
         if ($evidenceok) {
@@ -297,6 +303,27 @@ final class scorer {
     }
 
     /**
+     * Split the prompted criteria into the ones scored in code and the ones the model is asked for.
+     *
+     * 0.9.1: a criterion flagged 'sources' is scored in code from the assigned sources
+     * (source_scoring), so the model is not asked for it.
+     *
+     * @param array $prompted normalized name => resolved rubric criterion.
+     * @param \stdClass $instance The presenterai row.
+     * @return array ['bycode' => array, 'asked' => array], both normalized name => criterion.
+     */
+    public static function split_code_scored(array $prompted, \stdClass $instance): array {
+        $sourcelist = sources::parse($instance->sources ?? null);
+        $bycode = [];
+        foreach ($prompted as $key => $criterion) {
+            if (source_scoring::applies($criterion, $sourcelist)) {
+                $bycode[$key] = $criterion;
+            }
+        }
+        return ['bycode' => $bycode, 'asked' => array_diff_key($prompted, $bycode)];
+    }
+
+    /**
      * Ask the scoring model for the prompted criteria, and return them as they stand after the code-scored ones.
      *
      * The part of a scoring run that doesn't depend on a recording, so a calibration sample is
@@ -317,16 +344,8 @@ final class scorer {
         $userid = (int) $in['userid'];
         $recordingid = (int) $in['recordingid'];
 
-        // 0.9.1: a criterion flagged 'sources' is scored in code from the assigned sources
-        // (source_scoring), so the model is not asked for it.
         $sourcelist = sources::parse($instance->sources ?? null);
-        $bycode = [];
-        foreach ($prompted as $key => $criterion) {
-            if (source_scoring::applies($criterion, $sourcelist)) {
-                $bycode[$key] = $criterion;
-            }
-        }
-        $asked = array_diff_key($prompted, $bycode);
+        ['bycode' => $bycode, 'asked' => $asked] = self::split_code_scored($prompted, $instance);
         if (empty($asked)) {
             throw new ai_exception('bad_response', false, 'No criterion left to score.');
         }
@@ -916,7 +935,7 @@ final class scorer {
      * @param \stdClass $rec The recording row.
      * @return string
      */
-    private static function topic_title(\stdClass $rec): string {
+    public static function topic_title(\stdClass $rec): string {
         global $DB;
 
         if (empty($rec->topicid)) {

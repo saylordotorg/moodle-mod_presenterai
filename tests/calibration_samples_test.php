@@ -16,6 +16,9 @@
 
 namespace mod_presenterai;
 
+use mod_presenterai\local\ai\ai_exception;
+use mod_presenterai\local\ai\gemini_audio_client;
+use mod_presenterai\local\ai\http_client;
 use mod_presenterai\local\ai\rate_limiter;
 use mod_presenterai\local\ai\route_resolver;
 use mod_presenterai\local\calibration;
@@ -86,6 +89,7 @@ final class calibration_samples_test extends \advanced_testcase {
     protected function tearDown(): void {
         route_resolver::reset_test_doubles();
         rate_limiter::set_test_now(null);
+        http_client::set_test_handler(null);
         parent::tearDown();
     }
 
@@ -304,7 +308,7 @@ final class calibration_samples_test extends \advanced_testcase {
         );
         $id = $this->generated_sample();
 
-        calibration_samples::save_mark($id, (int) $this->teacher->id, [
+        calibration_samples::save_mark((int) $this->instance->id, $id, (int) $this->teacher->id, [
             $names[0] => 4,
             $names[1] => 6,
             $names[2] => 0,
@@ -315,14 +319,14 @@ final class calibration_samples_test extends \advanced_testcase {
         $this->assertSame([$names[0] => 4], $marks[$id][0]->levels);
         $this->assertSame('First look.', $marks[$id][0]->comment);
 
-        calibration_samples::save_mark($id, (int) $this->teacher->id, [$names[1] => 2], '');
+        calibration_samples::save_mark((int) $this->instance->id, $id, (int) $this->teacher->id, [$names[1] => 2], '');
         $marks = calibration_samples::marks([$id]);
         $this->assertCount(1, $marks[$id]);
         $this->assertSame([$names[1] => 2], $marks[$id][0]->levels);
         $this->assertNull($marks[$id][0]->comment);
         $this->assertSame(1, $DB->count_records('presenterai_calmark', ['sampleid' => $id]));
 
-        calibration_samples::delete($id);
+        calibration_samples::delete((int) $this->instance->id, $id);
         $this->assertSame(0, $DB->count_records('presenterai_calmark'));
         $this->assertSame(0, $DB->count_records('presenterai_calsample'));
     }
@@ -361,13 +365,172 @@ final class calibration_samples_test extends \advanced_testcase {
         route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
         $id = $this->generated_sample();
 
+        ob_start();
         calibration_samples::score($id);
+        ob_end_clean();
 
         $this->assertSame('pending', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $id]));
         $this->assertCount(0, $client->calls);
         $tasks = \core\task\manager::get_adhoc_tasks(score_calibration_sample::class);
         $this->assertCount(1, $tasks);
         $this->assertGreaterThanOrEqual(time() + 59, reset($tasks)->get_next_run_time());
+    }
+
+    /**
+     * Run as a real adhoc task, a rate limited sample leaves a new task row behind, and the repeats are capped.
+     *
+     * @return void
+     */
+    public function test_rate_limited_sample_is_requeued_when_run_as_a_task(): void {
+        global $DB;
+        rate_limiter::set_test_now(1900000000);
+        for ($i = 0; $i < rate_limiter::CALSCORE_MAX; $i++) {
+            rate_limiter::hit('calscore', (int) $this->teacher->id, rate_limiter::CALSCORE_MAX, rate_limiter::CALSCORE_WINDOW);
+        }
+        $id = $this->generated_sample();
+        calibration_samples::queue_scoring($id);
+
+        ob_start();
+        $this->runAdhocTasks(score_calibration_sample::class);
+        ob_end_clean();
+
+        $this->assertSame('pending', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $id]));
+        $tasks = \core\task\manager::get_adhoc_tasks(score_calibration_sample::class);
+        $this->assertCount(1, $tasks);
+        $this->assertSame(1, (int) reset($tasks)->get_custom_data()->deferrals);
+
+        // At the cap the sample is failed instead of queued again.
+        ob_start();
+        calibration_samples::score($id, true, \mod_presenterai\local\scorer::MAX_DEFERRALS);
+        ob_end_clean();
+        $this->assertSame('failed', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $id]));
+    }
+
+    /**
+     * Once retries are spent a transient failure fails the sample instead of throwing.
+     *
+     * @return void
+     */
+    public function test_transient_failure_fails_the_sample_when_retries_are_spent(): void {
+        global $DB;
+        $transient = ai_exception::for_reason(ai_exception::TIMEOUT);
+        $this->assertTrue($transient->transient);
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, scorer_test::fake_client([$transient, $transient]));
+        $id = $this->generated_sample();
+
+        try {
+            calibration_samples::score($id, true);
+            $this->fail('A transient failure was not rethrown.');
+        } catch (ai_exception $e) {
+            $this->assertSame(ai_exception::TIMEOUT, $e->reason);
+        }
+        $this->assertSame('pending', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $id]));
+
+        ob_start();
+        calibration_samples::score($id, false);
+        ob_end_clean();
+        $this->assertSame('failed', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $id]));
+    }
+
+    /**
+     * An attempt sample is scored like an attempt: its topic title is in the prompt, and the usage row
+     * carries the recording and the instructor.
+     *
+     * @return void
+     */
+    public function test_attempt_sample_is_scored_with_its_topic_and_logged_for_the_instructor(): void {
+        global $DB;
+        $topic = $this->gen->create_topic(['presenteraiid' => $this->instance->id, 'title' => 'Harnessing the wind']);
+        $client = scorer_test::fake_client([$this->default_answer()]);
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
+        $rec = $this->attempt(['topicid' => $topic->id]);
+        $id = calibration_samples::add_attempt($this->instance, (int) $rec->id, (int) $this->teacher->id);
+
+        calibration_samples::score($id);
+
+        $this->assertSame('scored', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $id]));
+        $this->assertStringContainsString('Harnessing the wind', $client->calls[0][0] . $client->calls[0][1]);
+        $this->assertSame(0, $DB->count_records('presenterai_score'));
+        $usage = $DB->get_records('presenterai_aiusage');
+        $this->assertCount(1, $usage);
+        $row = reset($usage);
+        $this->assertSame((int) $this->teacher->id, (int) $row->userid);
+        $this->assertSame((int) $rec->id, (int) $row->recordingid);
+    }
+
+    /**
+     * With audio scoring on, an attempt sample's audio criterion is scored from the audio, and that
+     * spend is logged for the instructor, not the learner.
+     *
+     * @return void
+     */
+    public function test_attempt_sample_audio_scoring_is_logged_for_the_instructor(): void {
+        global $DB;
+        set_config('audioscoring', 1, 'mod_presenterai');
+        $this->use_rubric([
+            ['name' => 'Introduction', 'description' => 'd', 'max_score' => 5],
+            ['name' => 'Delivery', 'description' => 'd', 'max_score' => 5, 'audio' => true],
+        ]);
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, scorer_test::fake_client([
+            scorer_test::answer(['Introduction' => [3, true], 'Delivery' => [3, true]]),
+        ]));
+        route_resolver::set_test_audio(new gemini_audio_client('k', 'gemini-3.1-flash-lite'));
+        http_client::set_test_handler(fn() => ['status' => 200, 'body' => json_encode([
+            'candidates' => [['content' => ['parts' => [['text' => json_encode(['criteria' => [
+                ['name' => 'delivery', 'score' => 5, 'feedback' => 'Well paced.', 'assessed' => true],
+            ]])]]], 'finishReason' => 'STOP']],
+            'usageMetadata' => ['promptTokenCount' => 600, 'candidatesTokenCount' => 20],
+        ])]);
+        $key = random_string(16) . '.webm';
+        $rec = $this->attempt(['storagekey' => $key, 'mode' => 'audio']);
+        get_file_storage()->create_file_from_string([
+            'contextid' => $this->ctx->id,
+            'component' => 'mod_presenterai',
+            'filearea' => 'recording',
+            'itemid' => $rec->id,
+            'filepath' => '/',
+            'filename' => $key,
+        ], 'not really webm');
+        $id = calibration_samples::add_attempt($this->instance, (int) $rec->id, (int) $this->teacher->id);
+
+        calibration_samples::score($id);
+
+        $sample = $DB->get_record('presenterai_calsample', ['id' => $id], '*', MUST_EXIST);
+        $this->assertSame('scored', $sample->aistatus);
+        $byname = [];
+        foreach (json_decode($sample->aiscores, true) as $entry) {
+            $byname[$entry['name']] = $entry;
+        }
+        $this->assertSame('audio', $byname['Delivery']['basis']);
+        $this->assertSame(5, (int) $byname['Delivery']['score']);
+        $audio = $DB->get_record('presenterai_aiusage', ['action' => 'audio_score'], '*', MUST_EXIST);
+        $this->assertSame((int) $this->teacher->id, (int) $audio->userid);
+        $this->assertSame((int) $rec->id, (int) $audio->recordingid);
+    }
+
+    /**
+     * Marks can't be saved on, and samples can't be deleted from, another activity.
+     *
+     * @return void
+     */
+    public function test_another_activitys_sample_is_refused(): void {
+        global $DB;
+        $other = $this->getDataGenerator()->create_module('presenterai', ['course' => $this->course->id, 'grade' => 100]);
+        $id = $this->generated_sample();
+        $name = rubric_manager::normalise_name((string) rubric_manager::default_criteria()[0]['name']);
+
+        try {
+            calibration_samples::save_mark((int) $other->id, $id, (int) $this->teacher->id, [$name => 3], '');
+            $this->fail('A mark was saved on another activity\'s sample.');
+        } catch (\invalid_parameter_exception $e) {
+            $this->assertSame(0, $DB->count_records('presenterai_calmark'));
+        }
+        try {
+            calibration_samples::delete((int) $other->id, $id);
+            $this->fail('Another activity\'s sample was deleted.');
+        } catch (\invalid_parameter_exception $e) {
+            $this->assertSame(1, $DB->count_records('presenterai_calsample'));
+        }
     }
 
     /**

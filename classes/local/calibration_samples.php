@@ -174,17 +174,19 @@ class calibration_samples {
     /**
      * Save one instructor's scores for a sample, replacing their earlier ones.
      *
+     * @param int $presenteraiid The activity the caller is working in.
      * @param int $sampleid The sample.
      * @param int $userid The instructor.
      * @param array $scores Normalised criterion name => level. Names that can't be calibrated, and
      *     levels outside 1 to the criterion's maximum, are dropped.
      * @param string $comment An optional note.
      * @return void
+     * @throws \invalid_parameter_exception When the sample is not this activity's.
      */
-    public static function save_mark(int $sampleid, int $userid, array $scores, string $comment): void {
+    public static function save_mark(int $presenteraiid, int $sampleid, int $userid, array $scores, string $comment): void {
         global $DB;
 
-        $sample = $DB->get_record('presenterai_calsample', ['id' => $sampleid], '*', MUST_EXIST);
+        $sample = self::owned($presenteraiid, $sampleid);
         $instance = $DB->get_record('presenterai', ['id' => $sample->presenteraiid], '*', MUST_EXIST);
         $cm = get_coursemodule_from_instance('presenterai', $instance->id, 0, false, MUST_EXIST);
         $ctx = \context_module::instance($cm->id);
@@ -245,12 +247,15 @@ class calibration_samples {
     /**
      * Delete a sample and its marks.
      *
+     * @param int $presenteraiid The activity the caller is working in.
      * @param int $sampleid The sample.
      * @return void
+     * @throws \invalid_parameter_exception When the sample is not this activity's.
      */
-    public static function delete(int $sampleid): void {
+    public static function delete(int $presenteraiid, int $sampleid): void {
         global $DB;
 
+        self::owned($presenteraiid, $sampleid);
         $DB->delete_records('presenterai_calmark', ['sampleid' => $sampleid]);
         $DB->delete_records('presenterai_calsample', ['id' => $sampleid]);
     }
@@ -260,10 +265,11 @@ class calibration_samples {
      *
      * @param int $sampleid The sample.
      * @param int $runat When to run, a timestamp; 0 for as soon as possible.
+     * @param int $deferrals How many times a rate limit has already deferred this sample.
      * @return void
      */
-    public static function queue_scoring(int $sampleid, int $runat = 0): void {
-        \mod_presenterai\task\score_calibration_sample::queue($sampleid, $runat);
+    public static function queue_scoring(int $sampleid, int $runat = 0, int $deferrals = 0): void {
+        \mod_presenterai\task\score_calibration_sample::queue($sampleid, $runat, $deferrals);
     }
 
     /**
@@ -296,10 +302,12 @@ class calibration_samples {
      * never applies the active calibration.
      *
      * @param int $sampleid The sample.
+     * @param bool $mayretry Whether a transient failure is thrown for the task to retry; false fails the sample.
+     * @param int $deferrals How many times a rate limit has already deferred this sample.
      * @return void
-     * @throws ai_exception A transient failure, for the task to retry.
+     * @throws ai_exception A transient failure while retries remain.
      */
-    public static function score(int $sampleid): void {
+    public static function score(int $sampleid, bool $mayretry = true, int $deferrals = 0): void {
         global $DB;
 
         $sample = $DB->get_record('presenterai_calsample', ['id' => $sampleid]);
@@ -346,7 +354,7 @@ class calibration_samples {
                 'prompted' => $prompted,
                 'transcript' => $transcript,
                 'prompt' => [
-                    'topictitle' => '',
+                    'topictitle' => $rec ? scorer::topic_title($rec) : '',
                     'durationseconds' => (int) $sample->durationseconds,
                     'slides' => '',
                     'visualblock' => '',
@@ -361,7 +369,14 @@ class calibration_samples {
             ]);
             $criteria = $result['criteria'];
             if ($rec) {
-                $criteria = audio_criteria::apply($criteria, $prompted, $rec, $instance, $transcript);
+                $criteria = audio_criteria::apply(
+                    $criteria,
+                    $prompted,
+                    $rec,
+                    $instance,
+                    $transcript,
+                    (int) $sample->createdby
+                );
             }
             $model = calibration::current_model();
             $DB->update_record('presenterai_calsample', (object) [
@@ -372,17 +387,43 @@ class calibration_samples {
                 'aistatus' => self::STATUS_SCORED,
             ]);
         } catch (ai_exception $e) {
-            if ($e->reason === ai_exception::RATE_LIMITED) {
-                self::queue_scoring($sampleid, time() + max(60, (int) $e->retryafter));
+            if ($e->reason === ai_exception::RATE_LIMITED && $deferrals < scorer::MAX_DEFERRALS) {
+                // The running task's own row would suppress an identical one, so the deferral count
+                // goes into the new task's data, and it caps how often this repeats.
+                self::queue_scoring($sampleid, time() + max(60, (int) $e->retryafter), $deferrals + 1);
+                mtrace('PresenterAI calibration: sample ' . $sampleid . ' is rate limited; queued again.');
                 return;
             }
-            if ($e->transient) {
+            if ($e->reason !== ai_exception::RATE_LIMITED && $mayretry && $e->transient) {
                 throw $e;
             }
+            $reason = clean_param($e->reason, PARAM_ALPHANUMEXT);
+            mtrace('PresenterAI calibration: sample ' . $sampleid . ' failed (' . $reason . ').');
             self::set_status($sample, self::STATUS_FAILED);
         } catch (\Throwable $e) {
+            $parts = explode('\\', get_class($e));
+            $reason = clean_param((string) end($parts), PARAM_ALPHANUMEXT);
+            mtrace('PresenterAI calibration: sample ' . $sampleid . ' failed (' . $reason . ').');
             self::set_status($sample, self::STATUS_FAILED);
         }
+    }
+
+    /**
+     * The sample, once it's known to belong to the activity.
+     *
+     * @param int $presenteraiid The activity.
+     * @param int $sampleid The sample.
+     * @return \stdClass The sample row.
+     * @throws \invalid_parameter_exception When there is no such sample in that activity.
+     */
+    private static function owned(int $presenteraiid, int $sampleid): \stdClass {
+        global $DB;
+
+        $sample = $DB->get_record('presenterai_calsample', ['id' => $sampleid, 'presenteraiid' => $presenteraiid]);
+        if (!$sample) {
+            throw new \invalid_parameter_exception('The sample is not one of this activity\'s.');
+        }
+        return $sample;
     }
 
     /**

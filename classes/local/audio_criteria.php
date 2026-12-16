@@ -88,16 +88,24 @@ final class audio_criteria {
      * @param \stdClass $rec The recording row.
      * @param \stdClass $instance The presenterai row.
      * @param string $transcript The transcript, for the model to name moments by.
+     * @param int|null $usageuserid Whom the spend is logged against; the recording's owner when null.
      * @return array The criteria, the marked ones with 'basis' and 'provisional'.
      */
-    public static function apply(array $criteria, array $prompted, \stdClass $rec, \stdClass $instance, string $transcript): array {
+    public static function apply(
+        array $criteria,
+        array $prompted,
+        \stdClass $rec,
+        \stdClass $instance,
+        string $transcript,
+        ?int $usageuserid = null
+    ): array {
         $marked = self::marked($prompted);
         if (empty($marked) || (int) get_config('mod_presenterai', 'audioscoring') !== 1) {
             return $criteria;
         }
         $results = null;
         try {
-            $results = self::score_from_audio($marked, $rec, $instance, $transcript);
+            $results = self::score_from_audio($marked, $rec, $instance, $transcript, $usageuserid ?? (int) $rec->userid);
         } catch (\Throwable $e) {
             $reason = $e instanceof \mod_presenterai\local\ai\ai_exception ? $e->reason : 'error';
             mtrace('PresenterAI scoring: recording ' . (int) $rec->id . ' audio criteria fell back to the transcript ('
@@ -185,9 +193,16 @@ final class audio_criteria {
      * @param \stdClass $rec The recording row.
      * @param \stdClass $instance The presenterai row.
      * @param string $transcript The transcript.
+     * @param int $usageuserid Whom the spend is logged against.
      * @return array|null The parsed results, or null when there's no client or no audio to send.
      */
-    private static function score_from_audio(array $marked, \stdClass $rec, \stdClass $instance, string $transcript): ?array {
+    private static function score_from_audio(
+        array $marked,
+        \stdClass $rec,
+        \stdClass $instance,
+        string $transcript,
+        int $usageuserid
+    ): ?array {
         $client = route_resolver::audio_client();
         if ($client === null || empty($rec->storagekey) && empty($rec->audiokey)) {
             return null;
@@ -214,7 +229,7 @@ final class audio_criteria {
                     ['max_tokens' => self::MAX_TOKENS, 'schema' => $prompt['schema']]
                 );
             } finally {
-                usage::record($client, usage::ACTION_AUDIO_SCORE, (int) $instance->id, (int) $rec->id, (int) $rec->userid, [
+                usage::record($client, usage::ACTION_AUDIO_SCORE, (int) $instance->id, (int) $rec->id, $usageuserid, [
                     'audioseconds' => (int) ($rec->durationseconds ?? 0),
                 ]);
             }
