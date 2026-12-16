@@ -17,6 +17,7 @@
 namespace mod_presenterai\output;
 
 use mod_presenterai\local\access;
+use mod_presenterai\local\calibration;
 use mod_presenterai\local\score_manager;
 use mod_presenterai\local\storage\store_factory;
 use mod_presenterai\local\vision\fallback_template;
@@ -195,6 +196,9 @@ final class attempt_row {
      * @param bool $scorehidden Whether the gradebook hides the grade from the viewer
      *                          (gradebook::hidden_from()), which leaves the score
      *                          and feedback out of the row.
+     * @param bool $teacherview Whether the caller is a teacher's view of this attempt. Only then, and only for a
+     *                          viewer who holds a grading capability and isn't the attempt's owner, does a
+     *                          calibrated criterion carry the note of the AI's level (the learner view never does).
      * @return array
      */
     public static function export(
@@ -204,7 +208,8 @@ final class attempt_row {
         int $now,
         bool $cleanupenabled,
         bool $s3lifecycle = false,
-        bool $scorehidden = false
+        bool $scorehidden = false,
+        bool $teacherview = false
     ): array {
         $state = self::state($rec, $now, $cleanupenabled, $s3lifecycle);
         $hasmedia = self::has_media($rec);
@@ -227,7 +232,10 @@ final class attempt_row {
         if ($inreview) {
             $score = null;
         }
-        $feedback = $score ? self::feedback($score) : null;
+        $shownote = $teacherview
+            && (int) ($rec->userid ?? 0) !== $userid
+            && has_any_capability(['mod/presenterai:grade', 'mod/presenterai:viewallattempts'], $ctx, $userid);
+        $feedback = $score ? self::feedback($score, $shownote) : null;
 
         return [
             'recid' => (int) $rec->id,
@@ -284,10 +292,12 @@ final class attempt_row {
      * hole.
      *
      * @param \stdClass $score A presenterai_score row.
-     * @return array ['criteria' => list of ['name', 'scoretext', 'level', 'feedback', 'notcounted', 'basis'], 'overall' => HTML,
+     * @param bool $shownote Whether to add the note of the AI's level to a calibrated criterion (a teacher's view only).
+     * @return array ['criteria' => list of ['name', 'scoretext', 'level', 'feedback', 'notcounted', 'basis',
+     *     'adjusted' (only with a note)], 'overall' => HTML,
      *     'hastips', 'tips', 'hasvisual', 'visualstatus', 'visualheading', 'visualnote', 'visualtext']
      */
-    private static function feedback(\stdClass $score): array {
+    private static function feedback(\stdClass $score, bool $shownote = false): array {
         $criteria = [];
         $flags = self::criterion_flags($score);
         foreach (score_manager::decode_criteria($score) as $i => $criterion) {
@@ -301,7 +311,7 @@ final class attempt_row {
             ];
             // Reads "4 of 5, Proficient" when the score row names the level it reached (0.6.0).
             $scorekey = $level !== '' ? 'feedback_criterion_level' : 'feedback_criterion_score';
-            $criteria[] = [
+            $row = [
                 'name' => format_string((string) $criterion['name']),
                 'scoretext' => $assessed
                     ? get_string($scorekey, 'mod_presenterai', $scorea)
@@ -311,6 +321,11 @@ final class attempt_row {
                 'notcounted' => $counts === false,
                 'basis' => self::basis_text($criterion),
             ];
+            $note = $shownote ? self::adjusted_note($criterion) : '';
+            if ($note !== '') {
+                $row['adjusted'] = $note;
+            }
+            $criteria[] = $row;
         }
 
         $overall = trim((string) ($score->feedback ?? ''));
@@ -322,6 +337,28 @@ final class attempt_row {
             'hastips' => !empty($tips),
             'tips' => $tips,
         ] + self::visual_section($score);
+    }
+
+    /**
+     * The sentence saying the AI gave one level and a calibration moved it to another, or '' for any other criterion.
+     *
+     * For a teacher's eyes only: a learner's page never asks for it.
+     *
+     * @param array $criterion One decoded criterion.
+     * @return string
+     */
+    public static function adjusted_note(array $criterion): string {
+        $described = calibration::describe($criterion);
+        if ($described === null) {
+            return '';
+        }
+        $a = (object) [
+            'ai' => $described['ai'],
+            'adjusted' => $described['adjusted'],
+            'date' => $described['time'] > 0 ? userdate($described['time'], get_string('strftimedate', 'langconfig')) : '',
+        ];
+        $key = $described['time'] > 0 ? 'calibration_adjusted_note' : 'calibration_adjusted_note_nodate';
+        return get_string($key, 'mod_presenterai', $a);
     }
 
     /**

@@ -63,6 +63,9 @@
     * rescorenomedia - Whether to say the attempt can't be rescored because nothing is left to score from.
     * rescoreurl - grade.php, the rescore form's action.
     * sesskey - The session key for the rescore form.
+    * hasadjustments - Whether the AI score has criteria a calibration adjusted.
+    * adjustmentsheading - The heading of that list.
+    * adjustments - List of name (HTML from format_string) and note: what the AI gave and what it was adjusted to.
     * form - The rendered scoring form, HTML.
     * reporturl - The submissions report URL.
     * total - {label}: the total before any score is chosen.
@@ -92,6 +95,11 @@
         "rescorenomedia": false,
         "rescoreurl": "https://example.com/mod/presenterai/grade.php",
         "sesskey": "abc123",
+        "hasadjustments": true,
+        "adjustmentsheading": "Adjusted by calibration",
+        "adjustments": [
+            {"name": "Introduction", "note": "AI gave 5; adjusted to 4 by the calibration applied on 6 October 2026."}
+        ],
         "form": "<form action=\"#\" method=\"post\"><p>The scoring form.</p></form>",
         "reporturl": "https://example.com/mod/presenterai/report.php?id=12",
         "total": {"label": "Total: no scores chosen yet"}
@@ -164,6 +172,16 @@
             {{#total}}
             <div class="mod-presenterai-grade-total alert alert-secondary" data-region="total" aria-live="polite">{{label}}</div>
             {{/total}}
+            {{#hasadjustments}}
+            <div class="mod-presenterai-grade-adjustments alert alert-secondary" data-region="adjustments">
+                <h3 class="h6">{{adjustmentsheading}}</h3>
+                <ul class="mb-0">
+                    {{#adjustments}}
+                    <li><strong>{{{name}}}</strong>: {{note}}</li>
+                    {{/adjustments}}
+                </ul>
+            </div>
+            {{/hasadjustments}}
             {{{form}}}
         </div>
     </div>

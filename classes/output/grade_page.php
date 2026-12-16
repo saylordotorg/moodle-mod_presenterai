@@ -18,6 +18,7 @@ namespace mod_presenterai\output;
 
 use mod_presenterai\local\access;
 use mod_presenterai\local\ai\route_resolver;
+use mod_presenterai\local\calibration;
 use mod_presenterai\local\score_manager;
 
 /**
@@ -131,6 +132,7 @@ final class grade_page implements \renderable, \templatable {
         $visual = $showvisual ? self::visual_note($rec->visualevidence ?? null) : '';
         $rescore = self::rescore_state($rec, $this->context, $this->viewerid);
         $inreview = self::in_review($rec);
+        $adjustments = $this->adjustments();
 
         return [
             'rootid' => self::ROOT_ID,
@@ -159,11 +161,40 @@ final class grade_page implements \renderable, \templatable {
             'rescorenomedia' => $rescore === self::RESCORE_NOMEDIA,
             'rescoreurl' => (new \moodle_url('/mod/presenterai/grade.php'))->out(false),
             'sesskey' => sesskey(),
+            'hasadjustments' => !empty($adjustments),
+            'adjustmentsheading' => get_string('grade_adjustments', 'mod_presenterai'),
+            'adjustments' => $adjustments,
             'form' => $this->formhtml,
             'reporturl' => (new \moodle_url('/mod/presenterai/report.php', ['id' => (int) $this->cm->id]))->out(false),
             // The grading module replaces this with the live total as the grader scores.
             'total' => ['label' => get_string('grade_total_none', 'mod_presenterai')],
         ];
+    }
+
+    /**
+     * The criteria a calibration adjusted in the attempt's current AI score, each with its note.
+     *
+     * Only the grader's screen shows these: the AI's level is the plugin's working, and
+     * the level the form is prefilled with is the adjusted one. A teacher's score has none.
+     *
+     * @return array[] List of ['name' => HTML, 'note' => string].
+     */
+    private function adjustments(): array {
+        if (!access::may_grade($this->rec, $this->context, $this->viewerid)) {
+            return [];
+        }
+        $score = score_manager::current_score((int) $this->rec->id);
+        if ($score === null || (string) $score->origin !== score_manager::ORIGIN_AI) {
+            return [];
+        }
+        $out = [];
+        foreach (score_manager::decode_criteria($score) as $criterion) {
+            $note = attempt_row::adjusted_note($criterion);
+            if ($note !== '') {
+                $out[] = ['name' => format_string((string) $criterion['name']), 'note' => $note];
+            }
+        }
+        return $out;
     }
 
     /**

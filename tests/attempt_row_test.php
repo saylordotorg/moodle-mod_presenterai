@@ -395,6 +395,109 @@ final class attempt_row_test extends \advanced_testcase {
     }
 
     /**
+     * An attempt with an AI score whose one criterion a calibration moved from level 5 to 4.
+     *
+     * @return array [recording, learner, teacher, context, time the calibration was applied]
+     */
+    private function adjusted_attempt(): array {
+        global $DB;
+
+        $generator = $this->getDataGenerator();
+        $course = $generator->create_course();
+        $learner = $generator->create_and_enrol($course, 'student');
+        $teacher = $generator->create_and_enrol($course, 'teacher');
+        $instance = $generator->create_module('presenterai', ['course' => $course->id]);
+        $context = \context_module::instance($instance->cmid);
+        $rec = $generator->get_plugin_generator('mod_presenterai')->create_recording([
+            'presenteraiid' => $instance->id,
+            'userid' => $learner->id,
+            'storagekey' => 'a.webm',
+        ]);
+        $applied = mktime(12, 0, 0, 3, 5, 2026);
+        $calid = $DB->insert_record('presenterai_calibration', (object) [
+            'presenteraiid' => $instance->id, 'rubrichash' => str_repeat('a', 40), 'mapping' => '{}',
+            'active' => 1, 'appliedby' => 2, 'timeapplied' => $applied,
+        ]);
+        $generator->get_plugin_generator('mod_presenterai')->create_score([
+            'recordingid' => $rec->id,
+            'origin' => 'ai',
+            'scores' => json_encode([
+                ['name' => 'Content', 'score' => 4, 'max_score' => 5, 'feedback' => 'Clear.', 'assessed' => true,
+                    'level' => 'Proficient', 'ai_score' => 5, 'calibrated' => true, 'calibrationid' => $calid],
+            ]),
+            'rawsum' => 4, 'rawmax' => 5, 'overallpct' => 80.00,
+        ]);
+
+        return [$rec, $learner, $teacher, $context, $applied];
+    }
+
+    /**
+     * A learner's row shows the adjusted level and never says the AI gave another.
+     *
+     * @return void
+     */
+    public function test_learner_row_has_no_adjustment_note_and_shows_the_adjusted_level(): void {
+        $this->resetAfterTest();
+        [$rec, $learner, , $context] = $this->adjusted_attempt();
+        $this->setUser($learner);
+
+        $export = attempt_row::export($rec, $context, (int) $learner->id, time(), true);
+        $criterion = $export['feedback']['criteria'][0];
+        $this->assertSame(
+            get_string('feedback_criterion_level', 'mod_presenterai', (object) ['score' => 4, 'max' => 5, 'level' => 'Proficient']),
+            $criterion['scoretext']
+        );
+        $this->assertSame('Proficient', $criterion['level']);
+        $this->assertArrayNotHasKey('adjusted', $criterion);
+        $this->assertStringNotContainsString('AI gave', json_encode($export));
+        $this->assertStringNotContainsString('ai_score', json_encode($export));
+
+        // A learner asking for the teacher view of their own attempt still gets no note.
+        $own = attempt_row::export($rec, $context, (int) $learner->id, time(), true, false, false, true);
+        $this->assertArrayNotHasKey('adjusted', $own['feedback']['criteria'][0]);
+        // A teacher's capability alone does not turn the note on: the caller must ask for the teacher view.
+        $this->setAdminUser();
+        $admin = attempt_row::export($rec, $context, (int) get_admin()->id, time(), true);
+        $this->assertArrayNotHasKey('adjusted', $admin['feedback']['criteria'][0]);
+    }
+
+    /**
+     * A teacher's view of the row carries the note, with both levels and the date.
+     *
+     * @return void
+     */
+    public function test_teacher_row_has_the_note(): void {
+        $this->resetAfterTest();
+        [$rec, , $teacher, $context, $applied] = $this->adjusted_attempt();
+        $this->setUser($teacher);
+
+        $export = attempt_row::export($rec, $context, (int) $teacher->id, time(), true, false, false, true);
+        $this->assertSame(
+            get_string('calibration_adjusted_note', 'mod_presenterai', (object) [
+                'ai' => 5,
+                'adjusted' => 4,
+                'date' => userdate($applied, get_string('strftimedate', 'langconfig')),
+            ]),
+            $export['feedback']['criteria'][0]['adjusted']
+        );
+    }
+
+    /**
+     * A calibration row that is gone still gives a note, without a date, and only an adjusted criterion has one.
+     *
+     * @return void
+     */
+    public function test_note_without_a_calibration_row_has_no_date(): void {
+        $this->resetAfterTest();
+        $note = attempt_row::adjusted_note(['score' => 4, 'ai_score' => 5, 'calibrated' => true, 'calibrationid' => 99999]);
+        $this->assertSame(
+            get_string('calibration_adjusted_note_nodate', 'mod_presenterai', (object) ['ai' => 5, 'adjusted' => 4]),
+            $note
+        );
+        $this->assertSame('', attempt_row::adjusted_note(['score' => 4]));
+    }
+
+    /**
      * A score that assessed nothing has no percentage, and the cell is empty rather than 0%.
      *
      * @return void

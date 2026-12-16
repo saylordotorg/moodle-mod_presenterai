@@ -233,6 +233,49 @@ final class view_page_test extends \advanced_testcase {
     }
 
     /**
+     * A learner's page, the latest card and the exported context never carry the AI's level before calibration.
+     *
+     * @return void
+     */
+    public function test_learner_view_never_contains_ai_score(): void {
+        global $DB;
+
+        $this->require_other_slices();
+        $this->resetAfterTest();
+        [$course, $instance, $context, $student, $teacher] = $this->setup_activity();
+        $generator = $this->getDataGenerator()->get_plugin_generator('mod_presenterai');
+        $rec = $generator->create_recording(['presenteraiid' => $instance->id, 'userid' => $student->id, 'storagekey' => 'a.webm']);
+        $calid = $DB->insert_record('presenterai_calibration', (object) [
+            'presenteraiid' => $instance->id, 'rubrichash' => str_repeat('a', 40), 'mapping' => '{}',
+            'active' => 1, 'appliedby' => 2, 'timeapplied' => time(),
+        ]);
+        $generator->create_score([
+            'recordingid' => $rec->id, 'origin' => 'ai',
+            'scores' => json_encode([
+                ['name' => 'Content', 'score' => 4, 'max_score' => 5, 'feedback' => 'Clear.', 'assessed' => true,
+                    'level' => 'Proficient', 'ai_score' => 7, 'calibrated' => true, 'calibrationid' => $calid],
+            ]),
+            'rawsum' => 4, 'rawmax' => 5, 'overallpct' => 80.00,
+        ]);
+
+        $data = $this->export($instance, $course, $context, $student);
+        $json = json_encode($data);
+        $this->assertStringNotContainsString('ai_score', $json);
+        $this->assertStringNotContainsString('calibrat', $json);
+        $this->assertStringNotContainsString('AI gave', $json);
+        $criterion = $data['attempts']['rows'][0]['feedback']['criteria'][0];
+        $this->assertStringContainsString('4', $criterion['scoretext']);
+        $this->assertArrayNotHasKey('adjusted', $criterion);
+
+        // The fragment the learner's page reloads the latest card from.
+        $this->setUser($student);
+        $html = mod_presenterai_output_fragment_latest(['context' => $context]);
+        $this->assertStringNotContainsString('AI gave', $html);
+        $this->assertStringNotContainsString('ai_score', $html);
+        $this->assertStringContainsString('Content', $html);
+    }
+
+    /**
      * A grade item hidden in the gradebook hides the score and feedback in the attempt list too.
      *
      * @return void
