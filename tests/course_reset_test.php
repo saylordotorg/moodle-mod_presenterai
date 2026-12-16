@@ -262,7 +262,7 @@ final class course_reset_test extends \advanced_testcase {
         ]);
         foreach ([$attempt, $generated] as $sampleid) {
             $DB->insert_record('presenterai_calmark', (object) [
-                'sampleid' => $sampleid, 'userid' => 2, 'scores' => '{}', 'comment' => '', 'timemodified' => $now,
+                'sampleid' => $sampleid, 'userid' => 2, 'scores' => '{}', 'ratercomment' => '', 'timemodified' => $now,
             ]);
         }
         $calid = $DB->insert_record('presenterai_calibration', (object) [

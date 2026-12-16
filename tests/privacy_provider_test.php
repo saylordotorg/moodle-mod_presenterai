@@ -794,7 +794,7 @@ final class privacy_provider_test extends \core_privacy\tests\provider_testcase 
             'sampleid' => $sampleid,
             'userid' => $userid,
             'scores' => json_encode(['clarity' => 4]),
-            'comment' => $comment,
+            'ratercomment' => $comment,
             'timemodified' => time(),
         ]);
     }
@@ -833,7 +833,7 @@ final class privacy_provider_test extends \core_privacy\tests\provider_testcase 
         foreach ($collection->get_collection() as $item) {
             $fields[$item->get_name()] = array_keys($item->get_privacy_fields());
         }
-        $this->assertEqualsCanonicalizing(['userid', 'scores', 'comment', 'timemodified'], $fields['presenterai_calmark']);
+        $this->assertEqualsCanonicalizing(['userid', 'scores', 'ratercomment', 'timemodified'], $fields['presenterai_calmark']);
         $this->assertEqualsCanonicalizing(
             ['createdby', 'recordingid', 'aiscores', 'timecreated'],
             $fields['presenterai_calsample']
@@ -868,7 +868,7 @@ final class privacy_provider_test extends \core_privacy\tests\provider_testcase 
         $this->export_context_data_for_user((int) $rater->id, $this->context, 'mod_presenterai');
         $data = writer::with_context($this->context)->get_data([get_string('privacy:path:calibration', 'mod_presenterai')]);
         $this->assertCount(2, $data->marks);
-        $comments = array_column($data->marks, 'comment');
+        $comments = array_column($data->marks, 'ratercomment');
         $this->assertEqualsCanonicalizing(['Fine talk.', 'Rushed.'], $comments);
         $this->assertStringNotContainsString('Other rater.', json_encode($data));
 
@@ -924,7 +924,7 @@ final class privacy_provider_test extends \core_privacy\tests\provider_testcase 
         $this->export_context_data_for_user((int) $this->alice->id, $this->context, 'mod_presenterai');
         $exported = writer::with_context($this->context)->get_data($this->attempt_path($this->alicefs));
         $this->assertCount(1, $exported->calibration_samples);
-        $this->assertStringNotContainsString('"comment"', json_encode($exported->calibration_samples));
+        $this->assertStringNotContainsString('comment"', json_encode($exported->calibration_samples));
 
         provider::delete_data_for_user(new approved_contextlist($this->alice, 'mod_presenterai', [$this->context->id]));
         $this->resetDebugging();

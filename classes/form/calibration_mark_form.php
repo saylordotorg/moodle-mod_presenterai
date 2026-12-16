@@ -73,11 +73,11 @@ class calibration_mark_form extends \moodleform {
 
         $mform->addElement(
             'textarea',
-            'comment',
+            'ratercomment',
             get_string('calibration_comment', 'mod_presenterai'),
             ['rows' => 3, 'cols' => 60]
         );
-        $mform->setType('comment', PARAM_TEXT);
+        $mform->setType('ratercomment', PARAM_TEXT);
 
         $this->add_action_buttons(true, get_string('calibration_savemarks', 'mod_presenterai'));
     }
@@ -118,7 +118,7 @@ class calibration_mark_form extends \moodleform {
      * @return void
      */
     public function set_mark(array $levels, string $comment): void {
-        $defaults = ['comment' => $comment];
+        $defaults = ['ratercomment' => $comment];
         foreach ($this->criteria() as $i => $criterion) {
             $key = rubric_manager::normalise_name((string) $criterion['name']);
             if (isset($levels[$key]) && is_numeric($levels[$key])) {
@@ -157,7 +157,7 @@ class calibration_mark_form extends \moodleform {
      */
     public function get_comment(): string {
         $data = $this->get_data();
-        return $data ? trim((string) ($data->comment ?? '')) : '';
+        return $data ? trim((string) ($data->ratercomment ?? '')) : '';
     }
 
     /**

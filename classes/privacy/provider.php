@@ -140,7 +140,7 @@ class provider implements
         // Calibrating the AI's scoring against instructors' own marks.
         $collection->add_database_table(
             'presenterai_calmark',
-            self::field_strings('presenterai_calmark', ['userid', 'scores', 'comment', 'timemodified']),
+            self::field_strings('presenterai_calmark', ['userid', 'scores', 'ratercomment', 'timemodified']),
             'privacy:metadata:presenterai_calmark'
         );
         $collection->add_database_table(
@@ -708,7 +708,7 @@ class provider implements
         global $DB;
 
         $marks = $DB->get_records_sql(
-            "SELECT cmk.id, cmk.sampleid, cmk.scores, cmk.comment, cmk.timemodified, cs.kind
+            "SELECT cmk.id, cmk.sampleid, cmk.scores, cmk.ratercomment, cmk.timemodified, cs.kind
                FROM {presenterai_calmark} cmk
                JOIN {presenterai_calsample} cs ON cs.id = cmk.sampleid
               WHERE cs.presenteraiid = :instanceid AND cmk.userid = :userid
@@ -738,7 +738,7 @@ class provider implements
                 'sample' => (int) $mark->sampleid,
                 'kind' => $mark->kind,
                 'levels' => is_array($levels) ? $levels : [],
-                'comment' => $mark->comment,
+                'ratercomment' => $mark->ratercomment,
                 'timemodified' => transform::datetime($mark->timemodified),
             ];
         }
