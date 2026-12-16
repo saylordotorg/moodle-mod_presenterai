@@ -61,6 +61,9 @@ class restore_presenterai_activity_structure_step extends restore_activity_struc
     /** @var array New recording id => the scoreid it carried in the backup. */
     private $oldscoreids = [];
 
+    /** @var int[] The ids of the scores restored, whose calibration references are remapped in after_execute(). */
+    private $newscoreids = [];
+
     /**
      * The paths this step processes.
      *
@@ -71,12 +74,18 @@ class restore_presenterai_activity_structure_step extends restore_activity_struc
             new restore_path_element('presenterai', '/activity/presenterai'),
             new restore_path_element('presenterai_topic', '/activity/presenterai/topics/topic'),
             new restore_path_element('presenterai_rubric', '/activity/presenterai/rubrics/rubric'),
+            new restore_path_element('presenterai_calibration', '/activity/presenterai/calibrations/calibration'),
+            new restore_path_element('presenterai_calsample', '/activity/presenterai/calsamples/calsample'),
         ];
         if ($this->get_setting_value('userinfo')) {
             $paths[] = new restore_path_element('presenterai_recording', '/activity/presenterai/recordings/recording');
             $paths[] = new restore_path_element(
                 'presenterai_score',
                 '/activity/presenterai/recordings/recording/scores/score'
+            );
+            $paths[] = new restore_path_element(
+                'presenterai_calmark',
+                '/activity/presenterai/calsamples/calsample/calmarks/calmark'
             );
         }
         return $this->prepare_activity_structure($paths);
@@ -222,6 +231,82 @@ class restore_presenterai_activity_structure_step extends restore_activity_struc
 
         $newid = $DB->insert_record('presenterai_score', $data);
         $this->set_mapping('presenterai_score', $oldid, $newid);
+        $this->newscoreids[] = $newid;
+    }
+
+    /**
+     * Insert the activity's applied calibration.
+     *
+     * The hash, route, model and mapping are copied as they were, so the restored calibration applies only
+     * while the restored rubric and this site's scoring model still match what it was measured on.
+     *
+     * @param array $data The backed up calibration element.
+     * @return void
+     */
+    protected function process_presenterai_calibration($data) {
+        global $DB;
+
+        $data = (object) $data;
+        $oldid = $data->id;
+        $data->presenteraiid = $this->get_new_parentid('presenterai');
+        $data->rubricid = $this->restored_rubricid((int) ($data->rubricid ?? 0)) ?? 0;
+        $data->appliedby = !empty($data->appliedby) ? ($this->get_mappingid('user', $data->appliedby) ?: 0) : 0;
+
+        $newid = $DB->insert_record('presenterai_calibration', $data);
+        $this->set_mapping('presenterai_calibration', $oldid, $newid);
+    }
+
+    /**
+     * Insert one calibration sample. An attempt sample whose recording was not restored is dropped.
+     *
+     * @param array $data The backed up calsample element.
+     * @return void
+     */
+    protected function process_presenterai_calsample($data) {
+        global $DB;
+
+        $data = (object) $data;
+        $oldid = $data->id;
+        $data->presenteraiid = $this->get_new_parentid('presenterai');
+        $data->createdby = !empty($data->createdby) ? ($this->get_mappingid('user', $data->createdby) ?: 0) : 0;
+        if ((string) $data->kind === 'attempt') {
+            $recordingid = !empty($data->recordingid) ? $this->get_mappingid('presenterai_recording', $data->recordingid) : 0;
+            if (!$recordingid) {
+                // Its recording is not in this restore, and the sample holds nothing without it.
+                return;
+            }
+            $data->recordingid = $recordingid;
+        } else {
+            $data->recordingid = null;
+        }
+
+        $newid = $DB->insert_record('presenterai_calsample', $data);
+        $this->set_mapping('presenterai_calsample', $oldid, $newid);
+    }
+
+    /**
+     * Insert one instructor's mark on a restored sample, for their mapped user.
+     *
+     * @param array $data The backed up calmark element.
+     * @return void
+     */
+    protected function process_presenterai_calmark($data) {
+        global $DB;
+
+        $data = (object) $data;
+        // By the id the mark carries, not the parent path: a dropped sample leaves no mapping, and the parent
+        // lookup would then answer with the sample before it.
+        $sampleid = !empty($data->sampleid) ? $this->get_mappingid('presenterai_calsample', $data->sampleid) : 0;
+        $userid = !empty($data->userid) ? $this->get_mappingid('user', $data->userid) : 0;
+        if (!$sampleid || !$userid) {
+            // No sample, or a rater who is not in this restore: a mark belongs to its rater, and
+            // sampleid and userid are unique together, so it can't be kept for nobody.
+            return;
+        }
+        $data->sampleid = $sampleid;
+        $data->userid = $userid;
+
+        $DB->insert_record('presenterai_calmark', $data);
     }
 
     /**
@@ -284,7 +369,49 @@ class restore_presenterai_activity_structure_step extends restore_activity_struc
             }
         }
 
+        $this->remap_score_calibrations();
         $this->reconcile_media();
+    }
+
+    /**
+     * Point the calibration ids inside restored scores at the restored calibration.
+     *
+     * A score's criterion records which calibration adjusted it. The id from the backup names the wrong row
+     * (or none) here, so it is replaced by the restored calibration's id, or removed when that calibration
+     * did not travel. The AI's score and the calibrated flag stay, and calibration::describe() copes with
+     * a criterion whose calibration row is gone.
+     *
+     * @return void
+     */
+    private function remap_score_calibrations(): void {
+        global $DB;
+
+        foreach (array_chunk($this->newscoreids, 200) as $chunk) {
+            [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'sid');
+            $rows = $DB->get_records_select('presenterai_score', "id {$insql}", $params, '', 'id, scores');
+            foreach ($rows as $row) {
+                $criteria = json_decode((string) $row->scores, true);
+                if (!is_array($criteria)) {
+                    continue;
+                }
+                $changed = false;
+                foreach ($criteria as $i => $criterion) {
+                    if (!is_array($criterion) || !array_key_exists('calibrationid', $criterion)) {
+                        continue;
+                    }
+                    $new = $this->get_mappingid('presenterai_calibration', (int) $criterion['calibrationid']);
+                    if ($new) {
+                        $criteria[$i]['calibrationid'] = (int) $new;
+                    } else {
+                        unset($criteria[$i]['calibrationid']);
+                    }
+                    $changed = true;
+                }
+                if ($changed) {
+                    $DB->set_field('presenterai_score', 'scores', json_encode($criteria), ['id' => $row->id]);
+                }
+            }
+        }
     }
 
     /**

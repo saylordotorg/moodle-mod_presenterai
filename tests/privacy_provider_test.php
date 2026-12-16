@@ -752,4 +752,210 @@ final class privacy_provider_test extends \core_privacy\tests\provider_testcase 
 
         $this->assertSame((int) $this->teacher->id, (int) $DB->get_field('presenterai_migreport', 'operatorid', []));
     }
+
+    /**
+     * A calibration sample row, straight to the table.
+     *
+     * @param string $kind 'generated' or 'attempt'.
+     * @param int $recordingid The attempt for an attempt sample, else 0.
+     * @param int $createdby The instructor.
+     * @return int The sample id.
+     */
+    private function cal_sample(string $kind, int $recordingid, int $createdby): int {
+        global $DB;
+
+        return (int) $DB->insert_record('presenterai_calsample', (object) [
+            'presenteraiid' => $this->instance->id,
+            'kind' => $kind,
+            'recordingid' => $recordingid ?: null,
+            'transcript' => $kind === 'generated' ? 'A made up talk.' : null,
+            'durationseconds' => 60,
+            'aiscores' => json_encode([['name' => 'Clarity', 'score' => 3, 'max_score' => 5]]),
+            'aistatus' => 'scored',
+            'airoute' => 'claude',
+            'aimodel' => 'a-model',
+            'createdby' => $createdby,
+            'timecreated' => time(),
+        ]);
+    }
+
+    /**
+     * A calibration mark, straight to the table.
+     *
+     * @param int $sampleid The sample.
+     * @param int $userid The rater.
+     * @param string $comment The comment.
+     * @return int The mark id.
+     */
+    private function cal_mark(int $sampleid, int $userid, string $comment): int {
+        global $DB;
+
+        return (int) $DB->insert_record('presenterai_calmark', (object) [
+            'sampleid' => $sampleid,
+            'userid' => $userid,
+            'scores' => json_encode(['clarity' => 4]),
+            'comment' => $comment,
+            'timemodified' => time(),
+        ]);
+    }
+
+    /**
+     * An applied calibration, straight to the table.
+     *
+     * @param int $appliedby The instructor.
+     * @return int The calibration id.
+     */
+    private function cal_calibration(int $appliedby): int {
+        global $DB;
+
+        return (int) $DB->insert_record('presenterai_calibration', (object) [
+            'presenteraiid' => $this->instance->id,
+            'rubricid' => 0,
+            'rubrichash' => sha1('x'),
+            'route' => 'claude',
+            'model' => 'a-model',
+            'mapping' => json_encode(['clarity' => ['3' => 4]]),
+            'stats' => '{}',
+            'active' => 1,
+            'appliedby' => $appliedby,
+            'timeapplied' => time(),
+        ]);
+    }
+
+    /**
+     * The three calibration tables are declared, field by field.
+     *
+     * @return void
+     */
+    public function test_metadata_lists_the_calibration_tables(): void {
+        $collection = provider::get_metadata(new collection('mod_presenterai'));
+        $fields = [];
+        foreach ($collection->get_collection() as $item) {
+            $fields[$item->get_name()] = array_keys($item->get_privacy_fields());
+        }
+        $this->assertEqualsCanonicalizing(['userid', 'scores', 'comment', 'timemodified'], $fields['presenterai_calmark']);
+        $this->assertEqualsCanonicalizing(
+            ['createdby', 'recordingid', 'aiscores', 'timecreated'],
+            $fields['presenterai_calsample']
+        );
+        $this->assertEqualsCanonicalizing(['appliedby', 'timeapplied'], $fields['presenterai_calibration']);
+    }
+
+    /**
+     * A rater is found, listed and exported under Calibration scores, and their marks (only) are deleted.
+     *
+     * @return void
+     */
+    public function test_rater_marks_are_exported_and_deleted(): void {
+        global $DB;
+
+        $rater = $this->getDataGenerator()->create_user();
+        $other = $this->getDataGenerator()->create_user();
+        $generated = $this->cal_sample('generated', 0, (int) $this->teacher->id);
+        $attempt = $this->cal_sample('attempt', (int) $this->bobfs->id, (int) $this->teacher->id);
+        $this->cal_mark($generated, (int) $rater->id, 'Fine talk.');
+        $this->cal_mark($attempt, (int) $rater->id, 'Rushed.');
+        $this->cal_mark($generated, (int) $other->id, 'Other rater.');
+
+        $this->assertEquals(
+            [$this->context->id],
+            array_values(provider::get_contexts_for_userid((int) $rater->id)->get_contextids())
+        );
+        $userlist = new userlist($this->context, 'mod_presenterai');
+        provider::get_users_in_context($userlist);
+        $this->assertContains((int) $rater->id, array_map('intval', $userlist->get_userids()));
+
+        $this->export_context_data_for_user((int) $rater->id, $this->context, 'mod_presenterai');
+        $data = writer::with_context($this->context)->get_data([get_string('privacy:path:calibration', 'mod_presenterai')]);
+        $this->assertCount(2, $data->marks);
+        $comments = array_column($data->marks, 'comment');
+        $this->assertEqualsCanonicalizing(['Fine talk.', 'Rushed.'], $comments);
+        $this->assertStringNotContainsString('Other rater.', json_encode($data));
+
+        provider::delete_data_for_user(new approved_contextlist($rater, 'mod_presenterai', [$this->context->id]));
+        $this->assertSame(0, $DB->count_records('presenterai_calmark', ['userid' => $rater->id]));
+        $this->assertSame(1, $DB->count_records('presenterai_calmark', ['userid' => $other->id]));
+        $this->assertTrue($DB->record_exists('presenterai_calsample', ['id' => $generated]));
+        $this->assertTrue($DB->record_exists('presenterai_calsample', ['id' => $attempt]));
+    }
+
+    /**
+     * An instructor who created samples and applied a calibration is anonymised, and the rows stay.
+     *
+     * @return void
+     */
+    public function test_deleting_an_instructor_keeps_samples_and_calibration_without_their_id(): void {
+        global $DB;
+
+        $instructor = $this->getDataGenerator()->create_user();
+        $generated = $this->cal_sample('generated', 0, (int) $instructor->id);
+        $calid = $this->cal_calibration((int) $instructor->id);
+        $this->cal_mark($generated, (int) $instructor->id, 'Mine.');
+
+        $this->assertEquals(
+            [$this->context->id],
+            array_values(provider::get_contexts_for_userid((int) $instructor->id)->get_contextids())
+        );
+
+        provider::delete_data_for_users(new approved_userlist($this->context, 'mod_presenterai', [(int) $instructor->id]));
+
+        $this->assertSame(0, (int) $DB->get_field('presenterai_calsample', 'createdby', ['id' => $generated]));
+        $this->assertSame(0, (int) $DB->get_field('presenterai_calibration', 'appliedby', ['id' => $calid]));
+        $this->assertSame(0, $DB->count_records('presenterai_calmark', ['sampleid' => $generated]));
+        $this->assertEmpty(provider::get_contexts_for_userid((int) $instructor->id)->get_contextids());
+    }
+
+    /**
+     * A learner's deletion takes the attempt samples of their recordings and every mark on them.
+     *
+     * @return void
+     */
+    public function test_deleting_a_learner_removes_their_attempt_samples(): void {
+        global $DB;
+
+        $generated = $this->cal_sample('generated', 0, (int) $this->teacher->id);
+        $alicesample = $this->cal_sample('attempt', (int) $this->alicefs->id, (int) $this->teacher->id);
+        $bobsample = $this->cal_sample('attempt', (int) $this->bobfs->id, (int) $this->teacher->id);
+        $this->cal_mark($generated, (int) $this->teacher->id, 'g');
+        $this->cal_mark($alicesample, (int) $this->teacher->id, 'a');
+        $this->cal_mark($bobsample, (int) $this->teacher->id, 'b');
+
+        // Her export carries the AI's scores of her sample, which came from her speech.
+        $this->export_context_data_for_user((int) $this->alice->id, $this->context, 'mod_presenterai');
+        $exported = writer::with_context($this->context)->get_data($this->attempt_path($this->alicefs));
+        $this->assertCount(1, $exported->calibration_samples);
+        $this->assertStringNotContainsString('"comment"', json_encode($exported->calibration_samples));
+
+        provider::delete_data_for_user(new approved_contextlist($this->alice, 'mod_presenterai', [$this->context->id]));
+        $this->resetDebugging();
+
+        $this->assertFalse($DB->record_exists('presenterai_calsample', ['id' => $alicesample]));
+        $this->assertSame(0, $DB->count_records('presenterai_calmark', ['sampleid' => $alicesample]));
+        $this->assertTrue($DB->record_exists('presenterai_calsample', ['id' => $generated]));
+        $this->assertTrue($DB->record_exists('presenterai_calsample', ['id' => $bobsample]));
+        $this->assertSame(2, $DB->count_records('presenterai_calmark'));
+    }
+
+    /**
+     * Deleting everyone in the context removes attempt samples and all marks and anonymises the instructor columns.
+     *
+     * @return void
+     */
+    public function test_delete_all_in_context_clears_calibration_personal_data(): void {
+        global $DB;
+
+        $generated = $this->cal_sample('generated', 0, (int) $this->teacher->id);
+        $bobsample = $this->cal_sample('attempt', (int) $this->bobfs->id, (int) $this->teacher->id);
+        $this->cal_mark($generated, (int) $this->teacher->id, 'g');
+        $this->cal_mark($bobsample, (int) $this->teacher->id, 'b');
+        $calid = $this->cal_calibration((int) $this->teacher->id);
+
+        provider::delete_data_for_all_users_in_context($this->context);
+        $this->resetDebugging();
+
+        $this->assertSame(0, $DB->count_records('presenterai_calmark'));
+        $this->assertFalse($DB->record_exists('presenterai_calsample', ['id' => $bobsample]));
+        $this->assertSame(0, (int) $DB->get_field('presenterai_calsample', 'createdby', ['id' => $generated]));
+        $this->assertSame(0, (int) $DB->get_field('presenterai_calibration', 'appliedby', ['id' => $calid]));
+    }
 }

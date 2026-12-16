@@ -1192,6 +1192,8 @@ final class recording_manager {
      * recorded: this attempt no longer has the media, the other one does. That
      * is the shared-key guard, key_in_use_elsewhere().
      *
+     * With reason 'learner' or 'manual' the attempt samples taken from the recording are deleted with their marks.
+     *
      * @param \stdClass $rec The recording row, carrying at least id, backend and the key columns.
      * @param string $reason One of GONE_REASONS.
      * @return bool True when the media is gone and the row says so.
@@ -1239,6 +1241,13 @@ final class recording_manager {
             'visualevidenceat' => 0,
             'timemodified' => $now,
         ]);
+
+        // The learner asked for their media to go, or staff took it down: a calibration sample taken from
+        // this attempt reads the learner's transcript and holds the AI's scores of their speech, so it goes
+        // too. Retention and pruning are routine housekeeping and leave the instructor's samples alone.
+        if (in_array($reason, ['learner', 'manual'], true)) {
+            calibration_samples::delete_for_recordings([$recid]);
+        }
 
         return true;
     }

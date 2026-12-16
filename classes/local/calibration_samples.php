@@ -261,6 +261,60 @@ class calibration_samples {
     }
 
     /**
+     * Delete the attempt samples that point at these recordings, and the marks on those samples.
+     *
+     * Every path that removes a learner's recording, or their right to it, comes through here, so no
+     * sample is left holding a learner's words or the AI's scores of their speech.
+     *
+     * @param int[] $recordingids The recordings.
+     * @return void
+     */
+    public static function delete_for_recordings(array $recordingids): void {
+        global $DB;
+
+        $recordingids = array_values(array_filter(array_map('intval', $recordingids)));
+        if (empty($recordingids)) {
+            return;
+        }
+        [$insql, $params] = $DB->get_in_or_equal($recordingids, SQL_PARAMS_NAMED, 'calrec');
+        $sampleids = $DB->get_fieldset_select('presenterai_calsample', 'id', "recordingid {$insql}", $params);
+        self::delete_by_ids($sampleids);
+    }
+
+    /**
+     * Delete every attempt sample of an activity, with its marks. Generated samples stay.
+     *
+     * @param int $presenteraiid The activity.
+     * @return void
+     */
+    public static function delete_attempt_samples(int $presenteraiid): void {
+        global $DB;
+
+        self::delete_by_ids($DB->get_fieldset_select(
+            'presenterai_calsample',
+            'id',
+            'presenteraiid = :id AND kind = :kind',
+            ['id' => $presenteraiid, 'kind' => self::KIND_ATTEMPT]
+        ));
+    }
+
+    /**
+     * Delete samples by id, marks first.
+     *
+     * @param int[] $sampleids The sample ids.
+     * @return void
+     */
+    private static function delete_by_ids(array $sampleids): void {
+        global $DB;
+
+        foreach (array_chunk($sampleids, 500) as $chunk) {
+            [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'calsid');
+            $DB->delete_records_select('presenterai_calmark', "sampleid {$insql}", $params);
+            $DB->delete_records_select('presenterai_calsample', "id {$insql}", $params);
+        }
+    }
+
+    /**
      * Queue scoring for a sample.
      *
      * @param int $sampleid The sample.

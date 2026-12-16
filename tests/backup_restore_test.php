@@ -18,9 +18,15 @@ namespace mod_presenterai;
 
 use backup;
 use backup_controller;
+use mod_presenterai\local\ai\route_resolver;
+use mod_presenterai\local\calibration;
 use mod_presenterai\local\topic_manager;
 use restore_controller;
 use restore_dbops;
+
+defined('MOODLE_INTERNAL') || die();
+
+require_once(__DIR__ . '/scorer_test.php');
 
 /**
  * Course backup and restore of an activity, its topics, rubrics and, with user data, its attempts.
@@ -855,5 +861,156 @@ final class backup_restore_test extends \advanced_testcase {
         $resolved = \mod_presenterai\local\rubric_manager::resolve($copy, \context_module::instance($newcm->id));
         $this->assertSame($chosen, (int) $resolved['rubricid']);
         $this->assertNotSame($newer, (int) $resolved['rubricid']);
+    }
+
+    /**
+     * Calibration rows for the course_with_learner_work() activity, written straight to the tables.
+     *
+     * @param \stdClass $instance The activity.
+     * @param \context_module $context Its context.
+     * @param \stdClass $teacher The instructor.
+     * @param \stdClass $fsrec Alice's finished attempt.
+     * @return array [oldcalibrationid, activecalibrationid, generatedsampleid, attemptsampleid, uploadingsampleid]
+     */
+    private function calibration_rows(\stdClass $instance, \context_module $context, \stdClass $teacher, \stdClass $fsrec): array {
+        global $DB;
+
+        route_resolver::reset_test_doubles();
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, scorer_test::fake_client([]));
+        $first = calibration::save($instance, $context, ['clarity' => [5 => 3]], ['n' => 1], (int) $teacher->id);
+        $second = calibration::save($instance, $context, ['clarity' => [5 => 4]], ['n' => 2], (int) $teacher->id);
+
+        $sample = function (string $kind, ?int $recordingid) use ($instance, $teacher, $DB): int {
+            return (int) $DB->insert_record('presenterai_calsample', (object) [
+                'presenteraiid' => $instance->id,
+                'kind' => $kind,
+                'recordingid' => $recordingid,
+                'transcript' => $kind === 'generated' ? 'A made up talk.' : null,
+                'durationseconds' => 60,
+                'aiscores' => '[]',
+                'aistatus' => 'scored',
+                'airoute' => 'claude',
+                'aimodel' => 'a-model',
+                'createdby' => $teacher->id,
+                'timecreated' => time(),
+            ]);
+        };
+        $uploading = $DB->get_record('presenterai_recording', ['presenteraiid' => $instance->id, 'status' => 'uploading']);
+        $generated = $sample('generated', null);
+        $attempt = $sample('attempt', (int) $fsrec->id);
+        $gone = $sample('attempt', (int) $uploading->id);
+        foreach ([$generated, $attempt, $gone] as $sampleid) {
+            $DB->insert_record('presenterai_calmark', (object) [
+                'sampleid' => $sampleid,
+                'userid' => $teacher->id,
+                'scores' => '{"clarity":4}',
+                'comment' => 'Mark ' . $sampleid,
+                'timemodified' => time(),
+            ]);
+        }
+        return [$first, $second, $generated, $attempt, $gone];
+    }
+
+    /**
+     * Without user data: the active calibration and generated samples travel, with no user id, marks or attempt samples.
+     *
+     * @return void
+     */
+    public function test_calibration_and_generated_samples_restore_without_user_data(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        [$course, $instance, $context, , , $teacher, , , $fsrec] = $this->course_with_learner_work();
+        $this->calibration_rows($instance, $context, $teacher, $fsrec);
+
+        $newcourseid = $this->backup_and_restore($course);
+
+        $restored = $DB->get_record('presenterai', ['course' => $newcourseid], '*', MUST_EXIST);
+        $newcm = get_coursemodule_from_instance('presenterai', $restored->id, $newcourseid, false, MUST_EXIST);
+        $newcontext = \context_module::instance($newcm->id);
+
+        $cals = $DB->get_records('presenterai_calibration', ['presenteraiid' => $restored->id]);
+        $this->assertCount(1, $cals, 'Only the active calibration travels.');
+        $cal = reset($cals);
+        $this->assertSame(1, (int) $cal->active);
+        $this->assertSame(0, (int) $cal->appliedby);
+        $this->assertSame('{"n":2}', $cal->stats);
+        $state = calibration::state($restored, $newcontext);
+        $this->assertTrue($state['applies'], 'The restored calibration does not apply in the copy: ' . $state['reason']);
+
+        $samples = $DB->get_records('presenterai_calsample', ['presenteraiid' => $restored->id]);
+        $this->assertCount(1, $samples);
+        $sample = reset($samples);
+        $this->assertSame('generated', $sample->kind);
+        $this->assertSame('A made up talk.', $sample->transcript);
+        $this->assertSame(0, (int) $sample->createdby);
+        $this->assertSame(0, $DB->count_records('presenterai_calmark', ['sampleid' => $sample->id]));
+    }
+
+    /**
+     * With user data: marks and attempt samples arrive with their ids remapped, and a score's calibrationid follows.
+     *
+     * @return void
+     */
+    public function test_marks_and_attempt_samples_restore_with_user_data(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        [$course, $instance, $context, , , $teacher, , , $fsrec] = $this->course_with_learner_work();
+        [$oldcal, $activecal] = $this->calibration_rows($instance, $context, $teacher, $fsrec);
+        // One score adjusted by the active calibration, one by an older calibration that doesn't travel.
+        $scoreids = [];
+        foreach ([$activecal, $oldcal] as $calid) {
+            $id = $this->score_row((int) $fsrec->id, (int) $fsrec->userid, 'ai', 0, 0);
+            $DB->set_field('presenterai_score', 'scores', json_encode([[
+                'name' => 'Clarity', 'score' => 4, 'max_score' => 5, 'ai_score' => 5, 'calibrated' => true,
+                'calibrationid' => $calid,
+            ]]), ['id' => $id]);
+            $scoreids[$calid] = $id;
+        }
+
+        $newcourseid = $this->backup_and_restore_with_users($course);
+
+        $restored = $DB->get_record('presenterai', ['course' => $newcourseid], '*', MUST_EXIST);
+        $newcal = $DB->get_record('presenterai_calibration', ['presenteraiid' => $restored->id], '*', MUST_EXIST);
+        $this->assertSame((int) $teacher->id, (int) $newcal->appliedby);
+
+        $samples = $DB->get_records('presenterai_calsample', ['presenteraiid' => $restored->id], 'id');
+        $this->assertCount(2, $samples, 'The sample of a recording that is not in the backup was restored.');
+        $newrec = $DB->get_record('presenterai_recording', [
+            'presenteraiid' => $restored->id, 'userid' => $fsrec->userid, 'backend' => 'fs',
+        ], '*', MUST_EXIST);
+        $attempts = array_filter($samples, fn($row) => $row->kind === 'attempt');
+        $this->assertCount(1, $attempts);
+        $attempt = reset($attempts);
+        $this->assertSame((int) $newrec->id, (int) $attempt->recordingid);
+        $this->assertNotSame((int) $fsrec->id, (int) $attempt->recordingid);
+        $this->assertSame((int) $teacher->id, (int) $attempt->createdby);
+
+        $this->assertSame(2, $DB->count_records_select(
+            'presenterai_calmark',
+            'sampleid IN (' . implode(',', array_keys($samples)) . ')'
+        ));
+        $mark = $DB->get_record('presenterai_calmark', ['sampleid' => $attempt->id], '*', MUST_EXIST);
+        $this->assertSame((int) $teacher->id, (int) $mark->userid);
+        $this->assertSame('{"clarity":4}', $mark->scores);
+
+        // The restored scores: one points at the restored calibration, the other loses only the dangling id.
+        $newscores = $DB->get_records('presenterai_score', ['recordingid' => $newrec->id, 'origin' => 'ai']);
+        $seen = [];
+        foreach ($newscores as $score) {
+            $criterion = json_decode($score->scores, true)[0];
+            if (array_key_exists('calibrationid', $criterion)) {
+                $this->assertSame((int) $newcal->id, (int) $criterion['calibrationid']);
+                $seen['mapped'] = true;
+            } else if (!empty($criterion['calibrated'])) {
+                $this->assertSame(5, $criterion['ai_score']);
+                $this->assertSame(4, $criterion['score']);
+                $seen['stripped'] = true;
+            }
+        }
+        $this->assertEqualsCanonicalizing(['mapped', 'stripped'], array_keys($seen));
     }
 }
