@@ -392,12 +392,18 @@ final class calibration_report_test extends \advanced_testcase {
             );
         }
 
+        // A generated sample can't carry audio scores, so even a stored basis of 'audio' doesn't count.
+        $this->sample(
+            [self::entry('Pronunciation', 1, ['basis' => audio_criteria::BASIS_AUDIO])],
+            [['pronunciation' => 5]]
+        );
+
         $report = calibration_report::build($this->instance, $this->ctx);
 
-        $this->assertSame(3, $report['samples']);
+        $this->assertSame(4, $report['samples']);
         $row = self::row($report, 'pronunciation');
         $this->assertTrue($row['audio']);
-        // Three samples, but only the one with basis 'audio' counts: AI 4 against rater 3.
+        // Four samples, but only the attempt with basis 'audio' counts: AI 4 against rater 3.
         $this->assertSame(1, $row['n']);
         $this->assertSame(1.0, $row['gap']);
     }
@@ -413,10 +419,13 @@ final class calibration_report_test extends \advanced_testcase {
         $this->sample($ai, [['introduction' => 4]]);
         $this->sample($ai, [['introduction' => 2]], ['aimodel' => 'an-older-model']);
         $this->sample($ai, [['introduction' => 2]], ['airoute' => 'another-route']);
+        // A stale sample nobody has marked is not counted, as an unmarked current one isn't.
+        $this->sample($ai, [], ['aimodel' => 'an-older-model']);
+        $this->sample($ai, []);
 
         $report = calibration_report::build($this->instance, $this->ctx);
 
-        // Two samples match the current model; two differ in model or route.
+        // Two marked samples match the current model; two marked ones differ in model or route.
         $this->assertSame(2, $report['samples']);
         $this->assertSame(2, $report['stale']);
         $row = self::row($report, 'introduction');
@@ -444,27 +453,142 @@ final class calibration_report_test extends \advanced_testcase {
     }
 
     /**
-     * An AI level that the raters scored at different levels is listed, with how many each.
+     * An AI level is listed only when two rater levels each have at least two samples there.
      *
      * @return void
      */
     public function test_mixed_levels_are_reported(): void {
-        // AI 4: raters 4, 4 and 2. AI 2: raters 1 and 2. AI 5: raters 5 and 5. AI 3: one sample, rater 3.
+        // AI 5: raters 5, 5, 3, 3 (two levels, two each). AI 4: raters 4, 4, 2 (a 2 + 1 split).
+        // AI 3: raters 3 and 2 (a 1 + 1 split). AI 2: raters 2, 2, 2 (one level only).
+        $this->samples('Introduction', 2, 5, 5);
+        $this->samples('Introduction', 2, 5, 3);
         $this->samples('Introduction', 2, 4, 4);
         $this->samples('Introduction', 1, 4, 2);
-        $this->samples('Introduction', 1, 2, 1);
-        $this->samples('Introduction', 1, 2, 2);
-        $this->samples('Introduction', 2, 5, 5);
         $this->samples('Introduction', 1, 3, 3);
+        $this->samples('Introduction', 1, 3, 2);
+        $this->samples('Introduction', 3, 2, 2);
 
         $row = self::row(calibration_report::build($this->instance, $this->ctx), 'introduction');
 
-        // Level 2 has two samples at raters' 1 and 2; level 4 has three, at 2 (once) and 4 (twice).
-        // Level 5 has two samples at one rater level, and level 3 has one sample: neither is mixed.
-        $this->assertSame([
-            ['ai' => 2, 'levels' => [1 => 1, 2 => 1]],
-            ['ai' => 4, 'levels' => [2 => 1, 4 => 2]],
-        ], $row['mixed']);
+        // Only AI 5 qualifies, and it shows its full map of rater levels.
+        $this->assertSame([['ai' => 5, 'levels' => [3 => 2, 5 => 2]]], $row['mixed']);
+    }
+
+    /**
+     * An error that rounds to the same two decimals before and after is not offered.
+     *
+     * @return void
+     */
+    public function test_not_offered_when_the_rounded_errors_match(): void {
+        global $DB;
+        // 201 samples with AI 3 and rater 4, 199 with AI 3 and rater 3: 400 pairs, and the median is 4.
+        // Unadjusted error is 201 / 400 = 0.5025 -> 0.50. Adjusting 3 to 4 and holding each sample out
+        // leaves the 199 rater-3 samples wrong by 1 (the other 201 get 0): 199 / 400 = 0.4975 -> 0.50.
+        $now = time();
+        $model = calibration::current_model();
+        for ($i = 0; $i < 400; $i++) {
+            $id = $DB->insert_record('presenterai_calsample', (object) [
+                'presenteraiid' => $this->instance->id,
+                'kind' => calibration_samples::KIND_GENERATED,
+                'transcript' => 'A speech.',
+                'durationseconds' => 60,
+                'aiscores' => json_encode([self::entry('Introduction', 3)]),
+                'aistatus' => calibration_samples::STATUS_SCORED,
+                'airoute' => $model['route'],
+                'aimodel' => $model['model'],
+                'createdby' => $this->teacher->id,
+                'timecreated' => $now,
+            ]);
+            $DB->insert_record('presenterai_calmark', (object) [
+                'sampleid' => $id,
+                'userid' => $this->teacher->id,
+                'scores' => json_encode(['introduction' => $i < 201 ? 4 : 3]),
+                'timemodified' => $now,
+            ]);
+        }
+
+        $row = self::row(calibration_report::build($this->instance, $this->ctx), 'introduction');
+
+        $this->assertSame(400, $row['n']);
+        $this->assertSame(0.5, $row['before']);
+        $this->assertSame(0.5, $row['after']);
+        $this->assertSame(4, $row['table'][3]);
+        $this->assertFalse($row['offered']);
+    }
+
+    /**
+     * An attempt whose transcript was blanked can't be compared, and is skipped.
+     *
+     * @return void
+     */
+    public function test_attempt_with_a_blank_transcript_is_skipped(): void {
+        global $DB;
+        $learner = $this->getDataGenerator()->create_and_enrol(get_course($this->instance->course), 'student');
+        $rec = $this->gen->create_recording([
+            'presenteraiid' => $this->instance->id,
+            'userid' => $learner->id,
+            'transcript' => 'A speech that is long enough.',
+        ]);
+        $this->sample(
+            [self::entry('Introduction', 3)],
+            [['introduction' => 3]],
+            ['kind' => calibration_samples::KIND_ATTEMPT, 'recordingid' => $rec->id, 'transcript' => null]
+        );
+        $DB->set_field('presenterai_recording', 'transcript', '  ', ['id' => $rec->id]);
+
+        $report = calibration_report::build($this->instance, $this->ctx);
+
+        $this->assertSame(0, $report['samples']);
+        $this->assertSame(0, self::row($report, 'introduction')['n']);
+    }
+
+    /**
+     * AI scores that aren't a list are ignored without an error.
+     *
+     * @return void
+     */
+    public function test_malformed_ai_scores_are_ignored(): void {
+        $this->sample([], [['introduction' => 3]], ['aiscores' => 'not json {']);
+        $this->sample([], [['introduction' => 3]], ['aiscores' => '{"name":"Introduction","score":3,"assessed":true}']);
+        $this->sample([], [['introduction' => 3]], ['aiscores' => '']);
+        $this->sample([self::entry('Introduction', 3)], [['introduction' => 3]]);
+
+        $report = calibration_report::build($this->instance, $this->ctx);
+
+        // Only the well formed sample counts.
+        $this->assertSame(1, $report['samples']);
+        $this->assertSame(1, self::row($report, 'introduction')['n']);
+    }
+
+    /**
+     * A rater level above the criterion's maximum is ignored.
+     *
+     * @return void
+     */
+    public function test_a_rater_level_above_the_maximum_is_ignored(): void {
+        global $DB;
+        $id = $this->sample([self::entry('Introduction', 4)], [['introduction' => 4]]);
+        $DB->insert_record('presenterai_calmark', (object) [
+            'sampleid' => $id,
+            'userid' => $this->second->id,
+            'scores' => json_encode(['introduction' => 9]),
+            'timemodified' => time(),
+        ]);
+        // A second sample whose only mark is out of range makes no pair at all.
+        $other = $this->sample([self::entry('Introduction', 4)], []);
+        $DB->insert_record('presenterai_calmark', (object) [
+            'sampleid' => $other,
+            'userid' => $this->second->id,
+            'scores' => json_encode(['introduction' => 6]),
+            'timemodified' => time(),
+        ]);
+
+        $row = self::row(calibration_report::build($this->instance, $this->ctx), 'introduction');
+
+        // The 9 and the 6 are dropped: one pair, AI 4 against the one valid rater level 4; no second rater.
+        $this->assertSame(1, $row['n']);
+        $this->assertSame(0.0, $row['gap']);
+        $this->assertNull($row['raterspread']);
     }
 
     /**

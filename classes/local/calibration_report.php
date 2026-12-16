@@ -31,7 +31,7 @@ final class calibration_report {
     /** @var int Fewest samples at the top level before the page stops warning that it is thin. */
     private const MIN_AT_TOP = 2;
 
-    /** @var int Fewest samples at one AI level before its raters' disagreement is reported. */
+    /** @var int Fewest samples a rater level needs at one AI level to count as a real disagreement. */
     private const MIN_MIXED = 2;
 
     /**
@@ -40,7 +40,16 @@ final class calibration_report {
      * @param \stdClass $instance The presenterai row.
      * @param \context $ctx The activity's context.
      * @return array ['available' => bool, 'samples' => int, 'stale' => int, 'pending' => int,
-     *     'criteria' => array[]], one criteria entry per eligible criterion in rubric order.
+     *     'criteria' => array[]]. 'available' is false on Moodle core AI, where nothing is offered.
+     *     'samples' counts usable, scored samples from the current model that have a mark. 'stale' counts
+     *     usable, scored samples with a mark that another route or model scored (left out). 'pending' counts
+     *     usable samples still being written or scored. 'criteria' has one entry per eligible criterion in
+     *     rubric order: key, name, max, n (pairs), gap, exact, raterlevels, fewtop, raterspread, table,
+     *     before, after, offered, mixed, audio. 'raterspread' is taken over the samples that made a pair,
+     *     so it matches 'n'. 'offered' needs calibration to be available, calibration_fit::offered(), and
+     *     the rounded 'after' to be lower than the rounded 'before', so the page can't show equal errors
+     *     beside an offered table. 'mixed' lists an AI level when at least two rater levels each have two
+     *     or more samples there; its 'levels' shows every rater level seen at that AI level.
      */
     public static function build(\stdClass $instance, \context $ctx): array {
         $available = calibration::available();
@@ -48,7 +57,7 @@ final class calibration_report {
         $model = calibration::current_model();
 
         $samples = [];
-        $stale = 0;
+        $staleids = [];
         $pending = 0;
         foreach (calibration_samples::list((int) $instance->id) as $sample) {
             if (!$sample->usable) {
@@ -61,17 +70,18 @@ final class calibration_report {
                 continue;
             }
             if ((string) $sample->airoute !== $model['route'] || (string) $sample->aimodel !== $model['model']) {
-                $stale++;
+                $staleids[] = (int) $sample->id;
                 continue;
             }
             $entries = self::ai_entries((string) $sample->aiscores);
             if ($entries !== null) {
-                $samples[(int) $sample->id] = $entries;
+                $samples[(int) $sample->id] = ['kind' => (string) $sample->kind, 'entries' => $entries];
             }
         }
 
-        $marks = calibration_samples::marks(array_keys($samples));
+        $marks = calibration_samples::marks(array_merge(array_keys($samples), $staleids));
         $samples = array_intersect_key($samples, $marks);
+        $stale = count(array_intersect_key(array_flip($staleids), $marks));
 
         $criteria = [];
         foreach ($eligible as $key => $criterion) {
@@ -130,7 +140,7 @@ final class calibration_report {
      *
      * @param string $key The normalised name.
      * @param array $criterion The resolved criterion.
-     * @param array[] $samples sample id => AI entries by normalised name, only the samples with marks.
+     * @param array[] $samples sample id => ['kind' => string, 'entries' => AI entries by normalised name].
      * @param array $marks sample id => mark rows.
      * @param bool $available Whether calibration can be used at all.
      * @return array The criterion's entry, as build() documents.
@@ -149,6 +159,8 @@ final class calibration_report {
             }
         }
         $loo = calibration_fit::leave_one_out($pairs, $max);
+        $before = round($loo['before'], 2);
+        $after = round($loo['after'], 2);
         $levels = self::level_counts($pairs, $max);
 
         return [
@@ -162,9 +174,9 @@ final class calibration_report {
             'fewtop' => $levels[$max] < self::MIN_AT_TOP,
             'raterspread' => $spread ? round(array_sum($spread) / count($spread), 2) : null,
             'table' => calibration_fit::fit($pairs, $max),
-            'before' => round($loo['before'], 2),
-            'after' => round($loo['after'], 2),
-            'offered' => $available && calibration_fit::offered($pairs, $max),
+            'before' => $before,
+            'after' => $after,
+            'offered' => $available && $after < $before && calibration_fit::offered($pairs, $max),
             'mixed' => self::mixed($pairs),
             'audio' => $audio,
         ];
@@ -176,19 +188,19 @@ final class calibration_report {
      * @param string $key The normalised name.
      * @param int $max The criterion's top level.
      * @param bool $audio Whether the criterion is judged from audio.
-     * @param array[] $samples sample id => AI entries by normalised name.
+     * @param array[] $samples sample id => ['kind' => string, 'entries' => AI entries by normalised name].
      * @param array $marks sample id => mark rows.
      * @return array [list of ['ai' => int, 'human' => float], list of per-sample mean pairwise differences].
      */
     private static function collect(string $key, int $max, bool $audio, array $samples, array $marks): array {
         $pairs = [];
         $spread = [];
-        foreach ($samples as $sampleid => $entries) {
-            $entry = $entries[$key] ?? null;
+        foreach ($samples as $sampleid => $sample) {
+            $entry = $sample['entries'][$key] ?? null;
             if ($entry === null || empty($entry['assessed']) || !self::is_level($entry['score'] ?? null, $max)) {
                 continue;
             }
-            if ($audio && ($entry['basis'] ?? null) !== audio_criteria::BASIS_AUDIO) {
+            if ($audio && !self::scored_from_audio($sample, $entry)) {
                 continue;
             }
             $raters = [];
@@ -206,6 +218,18 @@ final class calibration_report {
             }
         }
         return [$pairs, $spread];
+    }
+
+    /**
+     * Whether an AI entry is a real attempt's score that came from the audio.
+     *
+     * @param array $sample ['kind' => string, ...].
+     * @param array $entry The AI's entry.
+     * @return bool
+     */
+    private static function scored_from_audio(array $sample, array $entry): bool {
+        return $sample['kind'] === calibration_samples::KIND_ATTEMPT
+            && ($entry['basis'] ?? null) === audio_criteria::BASIS_AUDIO;
     }
 
     /**
@@ -254,7 +278,8 @@ final class calibration_report {
     }
 
     /**
-     * The AI levels given to speeches the raters scored at different levels.
+     * The AI levels given to speeches the raters scored at different levels: at least two rater levels
+     * must each have two or more samples at that AI level, so one stray mark isn't a disagreement.
      *
      * @param array $pairs The criterion's pairs.
      * @return array[] A list of ['ai' => int, 'levels' => [rounded rater level => samples]], lowest AI level first.
@@ -268,7 +293,8 @@ final class calibration_report {
         ksort($byai);
         $out = [];
         foreach ($byai as $ai => $levels) {
-            if (count($levels) > 1 && array_sum($levels) >= self::MIN_MIXED) {
+            $repeated = array_filter($levels, fn(int $count): bool => $count >= self::MIN_MIXED);
+            if (count($repeated) > 1) {
                 ksort($levels);
                 $out[] = ['ai' => (int) $ai, 'levels' => $levels];
             }
