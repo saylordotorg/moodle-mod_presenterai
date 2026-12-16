@@ -291,6 +291,8 @@ final class scorer {
         // from the recording's audio when the site allows it. It never fails
         // the attempt: without the audio they keep the transcript's score.
         $criteria = audio_criteria::apply($criteria, $prompted, $rec, $instance, $transcript);
+        // 0.10.0: the activity's active calibration, when it still applies, moves the AI's levels.
+        $criteria = calibration::apply_to_criteria($criteria, $instance, $ctx);
         if (!self::enough_spoken_assessed($criteria)) {
             // Most likely the learner's own words told the model to drop their
             // weak criteria from the denominator. A teacher can grade it by hand.
@@ -704,6 +706,7 @@ final class scorer {
      *
      * A criterion with written levels also gets 'level', the label of the
      * level its score reached, when it was assessed with a score of 1 to 5.
+     * A calibrated one keeps 'ai_score', 'calibrated' and 'calibrationid'.
      *
      * @param array $criteria The criteria visual_pipeline::finalise() returned.
      * @param array $prompted normalized name => resolved rubric criterion.
@@ -743,6 +746,14 @@ final class scorer {
             if (!empty($def['audio']) && in_array($entry['basis'] ?? null, $bases, true)) {
                 $out[$key]['basis'] = $entry['basis'];
                 $out[$key]['provisional'] = !empty($entry['provisional']);
+            }
+            // Calibration (0.10.0): the AI's own level, kept beside the adjusted score.
+            if (($entry['calibrated'] ?? false) === true) {
+                $out[$key]['ai_score'] = max(0, min($max, (int) ($entry['ai_score'] ?? 0)));
+                $out[$key]['calibrated'] = true;
+                if ((int) ($entry['calibrationid'] ?? 0) > 0) {
+                    $out[$key]['calibrationid'] = (int) $entry['calibrationid'];
+                }
             }
         }
         return array_values($out);

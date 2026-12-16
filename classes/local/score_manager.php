@@ -231,7 +231,8 @@ final class score_manager {
      *                 'feedback' => string, 'assessed' => bool, 'visual' => bool, 'counts' => bool],
      *                 plus 'level' => string (0.6.0) on an entry that stored the label of the level it reached,
      *                 and 'basis' => 'audio'|'transcript' with 'provisional' => bool (0.9.0) on an AI entry
-     *                 judged, or meant to be judged, from the audio.
+     *                 judged, or meant to be judged, from the audio,
+     *                 and 'ai_score' => int, 'calibrated' => true, 'calibrationid' => int (0.10.0) on one a calibration adjusted.
      *                 An absent visual flag reads false and an absent counts flag reads true.
      */
     public static function decode_criteria(\stdClass $score): array {
@@ -265,6 +266,7 @@ final class score_manager {
                 $decoded['basis'] = $basis;
                 $decoded['provisional'] = !empty($entry['provisional']);
             }
+            $decoded += self::clean_calibration($entry, $decoded['max_score']);
             $criteria[] = $decoded;
         }
         return $criteria;
@@ -278,6 +280,35 @@ final class score_manager {
      */
     private static function clean_basis($raw): string {
         return in_array($raw, [audio_criteria::BASIS_AUDIO, audio_criteria::BASIS_TRANSCRIPT], true) ? (string) $raw : '';
+    }
+
+    /**
+     * The calibration keys of a criterion (0.10.0), or none unless it was marked calibrated.
+     *
+     * 'ai_score' is read only when it is an integer from 0 to the maximum, and 'calibrationid' only when
+     * it is a positive integer; without a usable 'ai_score' the entry isn't treated as calibrated.
+     *
+     * @param array $entry A criterion, stored or from the scorer.
+     * @param int $max The criterion's maximum score.
+     * @return array 'ai_score', 'calibrated' and 'calibrationid', or an empty array.
+     */
+    private static function clean_calibration(array $entry, int $max): array {
+        if (($entry['calibrated'] ?? false) !== true) {
+            return [];
+        }
+        $ai = $entry['ai_score'] ?? null;
+        if (is_string($ai) && preg_match('/^\d+$/', $ai)) {
+            $ai = (int) $ai;
+        }
+        if (!is_int($ai) || $ai < 0 || $ai > $max) {
+            return [];
+        }
+        $out = ['ai_score' => $ai, 'calibrated' => true];
+        $id = $entry['calibrationid'] ?? null;
+        if (is_numeric($id) && (int) $id > 0) {
+            $out['calibrationid'] = (int) $id;
+        }
+        return $out;
     }
 
     /**
@@ -662,6 +693,7 @@ final class score_manager {
                 $entry['basis'] = $basis;
                 $entry['provisional'] = !empty($criterion['provisional']);
             }
+            $entry += self::clean_calibration($criterion, $max);
             $entries[] = $entry;
         }
         if (empty($entries)) {

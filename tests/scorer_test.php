@@ -22,6 +22,7 @@ use mod_presenterai\local\ai\gemini_client;
 use mod_presenterai\local\ai\rate_limiter;
 use mod_presenterai\local\ai\route_resolver;
 use mod_presenterai\local\ai\stt_interface;
+use mod_presenterai\local\calibration;
 use mod_presenterai\local\rubric_manager;
 use mod_presenterai\local\score_manager;
 use mod_presenterai\local\scorer;
@@ -444,6 +445,95 @@ final class scorer_test extends \advanced_testcase {
         $this->assertSame((int) $this->ctx->id, $opts['contextid']);
         $this->assertSame((int) $this->learner->id, $opts['userid']);
         $this->assertSame('presentation_feedback', $opts['schema']['name']);
+    }
+
+    /**
+     * Give the activity the practice rubric, which has written levels, and return its criteria.
+     *
+     * @return array[] The resolved criteria.
+     */
+    private function use_practice_rubric(): array {
+        global $DB;
+        $rubric = $this->gen->create_rubric([
+            'contextid' => $this->ctx->id,
+            'criteria' => json_encode(rubric_manager::preset_criteria(rubric_manager::PRESET_PRACTICE, false)),
+        ]);
+        $DB->set_field('presenterai', 'rubricid', $rubric->id, ['id' => $this->instance->id]);
+        $this->instance->rubricid = $rubric->id;
+        return rubric_manager::resolve($this->instance, $this->ctx)['criteria'];
+    }
+
+    /**
+     * An active calibration changes the saved score, and keeps the AI's own.
+     *
+     * @return void
+     */
+    public function test_active_calibration_adjusts_the_saved_score(): void {
+        global $DB;
+        $criteria = $this->use_practice_rubric();
+        $first = $criteria[0];
+        $scores = [];
+        foreach ($criteria as $criterion) {
+            $scores[$criterion['name']] = [4, true];
+        }
+        $scores[$first['name']] = [5, true];
+        $client = self::fake_client([self::answer($scores)]);
+        route_resolver::set_test_stt(self::fake_stt([self::TRANSCRIPT]));
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
+        $id = calibration::save(
+            $this->instance,
+            $this->ctx,
+            [rubric_manager::normalise_name($first['name']) => [5 => 4]],
+            [],
+            2
+        );
+        $rec = $this->recording_with_media();
+
+        $this->score((int) $rec->id);
+
+        $score = $DB->get_record('presenterai_score', ['recordingid' => $rec->id], '*', MUST_EXIST);
+        $stored = json_decode($score->scores, true);
+        $this->assertSame($first['name'], $stored[0]['name']);
+        $this->assertSame(4, $stored[0]['score']);
+        $this->assertSame(5, $stored[0]['ai_score']);
+        $this->assertTrue($stored[0]['calibrated']);
+        $this->assertSame($id, $stored[0]['calibrationid']);
+        $this->assertSame(rubric_manager::level_label($first, 4), $stored[0]['level']);
+        $this->assertNotSame('', $stored[0]['level']);
+        $this->assertArrayNotHasKey('calibrated', $stored[1]);
+        $this->assertArrayNotHasKey('ai_score', $stored[1]);
+        $this->assertSame(4 * count($criteria), (int) $score->rawsum);
+        $this->assertSame(5 * count($criteria), (int) $score->rawmax);
+        $decoded = score_manager::decode_criteria($score);
+        $this->assertSame(5, $decoded[0]['ai_score']);
+        $this->assertTrue($decoded[0]['calibrated']);
+    }
+
+    /**
+     * Without a calibration the stored criteria carry none of the new keys.
+     *
+     * @return void
+     */
+    public function test_no_calibration_leaves_scores_json_without_the_new_keys(): void {
+        global $DB;
+        $criteria = $this->use_practice_rubric();
+        $scores = [];
+        foreach ($criteria as $criterion) {
+            $scores[$criterion['name']] = [5, true];
+        }
+        route_resolver::set_test_stt(self::fake_stt([self::TRANSCRIPT]));
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, self::fake_client([self::answer($scores)]));
+        $rec = $this->recording_with_media();
+
+        $this->score((int) $rec->id);
+
+        $score = $DB->get_record('presenterai_score', ['recordingid' => $rec->id], '*', MUST_EXIST);
+        foreach (json_decode($score->scores, true) as $entry) {
+            $this->assertSame(5, $entry['score']);
+            $this->assertArrayNotHasKey('calibrated', $entry);
+            $this->assertArrayNotHasKey('ai_score', $entry);
+            $this->assertArrayNotHasKey('calibrationid', $entry);
+        }
     }
 
     /**
