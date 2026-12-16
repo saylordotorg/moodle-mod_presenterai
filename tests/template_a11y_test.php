@@ -376,6 +376,36 @@ final class template_a11y_test extends \advanced_testcase {
     }
 
     /**
+     * The calibration templates, rendered with their example contexts: captioned tables, scoped
+     * headers, a label for every checkbox and number field, and text on every button (rules 3 and 6).
+     *
+     * @return void
+     */
+    public function test_calibrate_templates_markup(): void {
+        global $CFG, $PAGE;
+
+        $this->resetAfterTest();
+        foreach (['calibrate', 'calibrate_mark'] as $name) {
+            $source = file_get_contents($CFG->dirroot . '/mod/presenterai/templates/' . $name . '.mustache');
+            $this->assertSame(1, preg_match('/Example context \(json\):\s*(\{.*?)\n\}\}/s', $source, $m), $name);
+            $html = $PAGE->get_renderer('core')->render_from_template('mod_presenterai/' . $name, json_decode($m[1], true));
+
+            $this->assertSame(0, preg_match('/<th(?=[\s>])(?![^>]*scope=)/', $html), "{$name}: a header cell without a scope.");
+            $tables = substr_count($html, '<table');
+            $this->assertSame($tables, substr_count($html, '<caption'), "{$name}: a table without a caption.");
+            preg_match_all('/<input[^>]*type="(?:checkbox|number|text)"[^>]*>/', $html, $inputs);
+            foreach ($inputs[0] as $input) {
+                $this->assertSame(1, preg_match('/id="([^"]+)"/', $input, $id), "{$name}: an input without an id.");
+                $this->assertStringContainsString('for="' . $id[1] . '"', $html, "{$name}: no label for {$id[1]}.");
+            }
+            preg_match_all('/<button[^>]*>(.*?)<\/button>/s', $html, $buttons);
+            foreach ($buttons[1] as $text) {
+                $this->assertNotSame('', trim(strip_tags($text)), "{$name}: a button without text.");
+            }
+        }
+    }
+
+    /**
      * Learner facing feedback strings never promise that a teacher's decision wins (DECISIONS.md).
      *
      * @return void

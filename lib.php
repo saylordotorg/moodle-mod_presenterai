@@ -420,7 +420,7 @@ function mod_presenterai_get_completion_active_rule_descriptions($cm) {
 }
 
 /**
- * Add the submissions report and the rubric editor to the activity's settings navigation.
+ * Add the submissions report, the rubric editor and Calibrate scoring to the activity's settings navigation.
  *
  * @param settings_navigation $settings The settings navigation.
  * @param navigation_node $presenterainode The activity's node.
@@ -448,6 +448,15 @@ function presenterai_extend_settings_navigation(settings_navigation $settings, n
             navigation_node::TYPE_SETTING,
             null,
             'mod_presenterai_rubrics'
+        );
+    }
+    if (has_capability('mod/presenterai:calibrate', $context)) {
+        $presenterainode->add(
+            get_string('calibrate_scoring', 'mod_presenterai'),
+            new moodle_url('/mod/presenterai/calibrate.php', ['id' => $cm->id]),
+            navigation_node::TYPE_SETTING,
+            null,
+            'mod_presenterai_calibrate'
         );
     }
 }

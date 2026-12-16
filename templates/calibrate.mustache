@@ -1,0 +1,340 @@
+{{!
+    This file is part of Moodle - http://moodle.org/
+
+    Moodle is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    Moodle is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+}}
+{{!
+    @template mod_presenterai/calibrate
+
+    The "Calibrate scoring" page on calibrate.php: an explanation, the status
+    of the activity's calibration, the samples, the forms that add samples,
+    and the comparison with its Apply form. Every action is a plain POST form
+    carrying the sesskey; there is no JavaScript. A sample's AI levels are in
+    the context only once the viewer has saved their own scores for it.
+
+    Context variables required for this template:
+    * cmid - The course module id.
+    * actionurl - calibrate.php, which every form posts to.
+    * sesskey - The session key.
+    * available - False while scoring runs on Moodle core AI.
+    * groupselector - The rendered group selector (HTML), or ''.
+    * status - hasrow, applies, stopped, reason, offerrescore, canremove, summary, tables (name, changes).
+    * haspending, pendingtext - Samples still being written or scored.
+    * hasstale, staletext - Samples scored by an earlier model and left out.
+    * canrescore - Whether "Score the samples again" is offered.
+    * hassamples, samples - Rows: id, number, label, kind, length, status, canmark, markurl,
+      marklabel, markaria, raters, showai, ailevels (name, level), candelete, deletearia.
+    * cangenerate, generate - Whether the generate form shows; its default and max.
+    * attempts - canadd, hasattempts, list (id, inputid, label).
+    * comparison - hascriteria, canapply, samples, criteria (name, n, gap, exact, raterlevels,
+      offered, changes, before, after, warnings, token, inputid, applyaria).
+
+    Example context (json):
+    {
+        "cmid": 12,
+        "actionurl": "https://example.com/mod/presenterai/calibrate.php",
+        "sesskey": "abc123",
+        "available": true,
+        "groupselector": "",
+        "status": {
+            "hasrow": true, "applies": true, "stopped": false, "reason": "", "offerrescore": false,
+            "canremove": true, "summary": "Applied by Grace Hopper on 16/12/26, 10:00.",
+            "tables": [{"name": "Introduction", "changes": ["AI 5 becomes 4"]}]
+        },
+        "haspending": true,
+        "pendingtext": "2 samples are still being written or scored; reload this page in a minute.",
+        "hasstale": false,
+        "staletext": "",
+        "canrescore": true,
+        "hassamples": true,
+        "samples": [
+            {
+                "id": 3, "number": 1, "label": "Sample 1", "kind": "Written by the AI", "length": "412 words",
+                "status": "Scored", "canmark": true,
+                "markurl": "https://example.com/mod/presenterai/calibrate.php?id=12&action=mark&sampleid=3",
+                "marklabel": "Edit", "markaria": "Edit your scores for Sample 1", "raters": 1,
+                "showai": true, "ailevels": [{"name": "Introduction", "level": 5}],
+                "candelete": true, "deletearia": "Delete Sample 1"
+            },
+            {
+                "id": 4, "number": 2, "label": "Real attempt", "kind": "Real attempt", "length": "6:12",
+                "status": "Waiting to be scored, added 2 mins ago", "canmark": true,
+                "markurl": "https://example.com/mod/presenterai/calibrate.php?id=12&action=mark&sampleid=4",
+                "marklabel": "Score", "markaria": "Score Sample 2", "raters": 0,
+                "showai": false, "ailevels": [],
+                "candelete": true, "deletearia": "Delete Sample 2"
+            }
+        ],
+        "cangenerate": true,
+        "generate": {"default": 8, "max": 20},
+        "attempts": {
+            "canadd": true, "hasattempts": true,
+            "list": [{"id": 7, "inputid": "mod-presenterai-calattempt-7", "label": "Ada Lovelace, attempt 1, 10/12/26, 14:00"}]
+        },
+        "comparison": {
+            "hascriteria": true, "canapply": true, "samples": 12,
+            "criteria": [
+                {
+                    "name": "Introduction", "n": 12, "gap": "0.92", "exact": "1 of 12",
+                    "raterlevels": "1: 0, 2: 0, 3: 1, 4: 10, 5: 1", "offered": true, "changes": ["AI 5 becomes 4"],
+                    "before": "0.92", "after": "0.17", "warnings": ["You gave the top level (5) to fewer than 2 samples."],
+                    "token": "0a1b2c", "inputid": "mod-presenterai-calapply-0",
+                    "applyaria": "Apply the adjustment for Introduction"
+                }
+            ]
+        }
+    }
+}}
+<div class="mod-presenterai-calibrate">
+    <p>{{#str}}calibration_intro, mod_presenterai{{/str}}</p>
+    <p>{{#str}}calibration_limit, mod_presenterai{{/str}}</p>
+    <p>{{#str}}calibration_realnote, mod_presenterai{{/str}}</p>
+    {{^available}}
+    <div class="alert alert-warning" role="status">{{#str}}calibration_unavailable_core, mod_presenterai{{/str}}</div>
+    {{/available}}
+    {{{groupselector}}}
+
+    <section class="mod-presenterai-calibrate-status card mb-3">
+        <div class="card-body">
+            <h3 class="h5 card-title">{{#str}}calibration_current, mod_presenterai{{/str}}</h3>
+            {{#status.hasrow}}
+            <p>{{status.summary}}</p>
+            {{#status.applies}}
+            <p>{{#str}}calibration_status_applied, mod_presenterai{{/str}}</p>
+            {{/status.applies}}
+            {{#status.stopped}}
+            <p class="alert alert-warning">{{status.reason}}</p>
+            {{/status.stopped}}
+            <ul>
+                {{#status.tables}}
+                <li>{{name}}: {{#changes}}{{.}}. {{/changes}}</li>
+                {{/status.tables}}
+            </ul>
+            <div class="d-flex flex-wrap">
+                {{#status.offerrescore}}
+                <form method="post" action="{{actionurl}}" class="mr-2 me-2 mb-2">
+                    <input type="hidden" name="id" value="{{cmid}}">
+                    <input type="hidden" name="sesskey" value="{{sesskey}}">
+                    <input type="hidden" name="action" value="rescore">
+                    <button type="submit" class="btn btn-secondary">{{#str}}calibration_rescore, mod_presenterai{{/str}}</button>
+                </form>
+                {{/status.offerrescore}}
+                {{#status.canremove}}
+                <form method="post" action="{{actionurl}}" class="mb-2">
+                    <input type="hidden" name="id" value="{{cmid}}">
+                    <input type="hidden" name="sesskey" value="{{sesskey}}">
+                    <input type="hidden" name="action" value="remove">
+                    <button type="submit" class="btn btn-danger">{{#str}}calibration_remove, mod_presenterai{{/str}}</button>
+                </form>
+                {{/status.canremove}}
+            </div>
+            {{/status.hasrow}}
+            {{^status.hasrow}}
+            <p class="mb-0">{{#str}}calibration_status_none, mod_presenterai{{/str}}</p>
+            {{/status.hasrow}}
+        </div>
+    </section>
+
+    <h3>{{#str}}calibration_samples, mod_presenterai{{/str}}</h3>
+    {{#haspending}}
+    <p class="alert alert-info" role="status">{{pendingtext}}</p>
+    {{/haspending}}
+    {{#hassamples}}
+    <table class="generaltable mod-presenterai-calibrate-samples">
+        <caption>{{#str}}calibration_caption_samples, mod_presenterai{{/str}}</caption>
+        <thead>
+            <tr>
+                <th scope="col">{{#str}}calibration_col_sample, mod_presenterai{{/str}}</th>
+                <th scope="col">{{#str}}calibration_col_kind, mod_presenterai{{/str}}</th>
+                <th scope="col">{{#str}}calibration_col_length, mod_presenterai{{/str}}</th>
+                <th scope="col">{{#str}}calibration_col_status, mod_presenterai{{/str}}</th>
+                <th scope="col">{{#str}}calibration_col_yours, mod_presenterai{{/str}}</th>
+                <th scope="col">{{#str}}calibration_col_ai, mod_presenterai{{/str}}</th>
+                <th scope="col">{{#str}}calibration_col_raters, mod_presenterai{{/str}}</th>
+                <th scope="col">{{#str}}actions{{/str}}</th>
+            </tr>
+        </thead>
+        <tbody>
+            {{#samples}}
+            <tr>
+                <th scope="row">{{label}}</th>
+                <td>{{kind}}</td>
+                <td>{{length}}</td>
+                <td>{{status}}</td>
+                <td>
+                    {{#canmark}}
+                    <a href="{{markurl}}" aria-label="{{markaria}}">{{marklabel}}</a>
+                    {{/canmark}}
+                </td>
+                <td>
+                    {{#showai}}
+                    {{#str}}calibration_aiscores, mod_presenterai{{/str}}
+                    <ul class="list-unstyled mb-0">
+                        {{#ailevels}}
+                        <li>{{name}}: {{level}}</li>
+                        {{/ailevels}}
+                    </ul>
+                    {{/showai}}
+                    {{^showai}}
+                    <span class="text-muted">{{#str}}calibration_aihidden, mod_presenterai{{/str}}</span>
+                    {{/showai}}
+                </td>
+                <td>{{raters}}</td>
+                <td>
+                    {{#candelete}}
+                    <form method="post" action="{{actionurl}}">
+                        <input type="hidden" name="id" value="{{cmid}}">
+                        <input type="hidden" name="sesskey" value="{{sesskey}}">
+                        <input type="hidden" name="action" value="deletesample">
+                        <input type="hidden" name="sampleid" value="{{id}}">
+                        <button type="submit" class="btn btn-link p-0" aria-label="{{deletearia}}">{{#str}}calibration_delete, mod_presenterai{{/str}}</button>
+                    </form>
+                    {{/candelete}}
+                </td>
+            </tr>
+            {{/samples}}
+        </tbody>
+    </table>
+    {{/hassamples}}
+    {{^hassamples}}
+    <p class="mod-presenterai-placeholder">{{#str}}calibration_samples_none, mod_presenterai{{/str}}</p>
+    {{/hassamples}}
+
+    {{#cangenerate}}
+    <form method="post" action="{{actionurl}}" class="mod-presenterai-calibrate-generate card mb-3">
+        <div class="card-body">
+            <h3 class="h5 card-title">{{#str}}calibration_generate, mod_presenterai{{/str}}</h3>
+            <p>{{#str}}calibration_generate_intro, mod_presenterai{{/str}}</p>
+            <input type="hidden" name="id" value="{{cmid}}">
+            <input type="hidden" name="sesskey" value="{{sesskey}}">
+            <input type="hidden" name="action" value="generate">
+            <div class="form-group mb-3">
+                <label for="mod-presenterai-calcount">{{#str}}calibration_generate_count, mod_presenterai, {{generate.max}}{{/str}}</label>
+                <input type="number" class="form-control w-auto" id="mod-presenterai-calcount" name="count" min="1" max="{{generate.max}}" value="{{generate.default}}" required>
+            </div>
+            <button type="submit" class="btn btn-primary">{{#str}}calibration_generate, mod_presenterai{{/str}}</button>
+        </div>
+    </form>
+    {{/cangenerate}}
+
+    {{#attempts.canadd}}
+    <form method="post" action="{{actionurl}}" class="mod-presenterai-calibrate-attempts card mb-3">
+        <div class="card-body">
+            <h3 class="h5 card-title">{{#str}}calibration_attemptsadd, mod_presenterai{{/str}}</h3>
+            <p>{{#str}}calibration_attemptsintro, mod_presenterai{{/str}}</p>
+            {{#attempts.hasattempts}}
+            <input type="hidden" name="id" value="{{cmid}}">
+            <input type="hidden" name="sesskey" value="{{sesskey}}">
+            <input type="hidden" name="action" value="addattempts">
+            <fieldset class="mb-3">
+                <legend class="h6">{{#str}}calibration_attemptsadd, mod_presenterai{{/str}}</legend>
+                {{#attempts.list}}
+                <div class="form-check">
+                    <input type="checkbox" class="form-check-input" id="{{inputid}}" name="recordingids[]" value="{{id}}">
+                    <label class="form-check-label" for="{{inputid}}">{{label}}</label>
+                </div>
+                {{/attempts.list}}
+            </fieldset>
+            <button type="submit" class="btn btn-primary">{{#str}}calibration_attemptsadd, mod_presenterai{{/str}}</button>
+            {{/attempts.hasattempts}}
+            {{^attempts.hasattempts}}
+            <p class="mod-presenterai-placeholder mb-0">{{#str}}calibration_attemptsempty, mod_presenterai{{/str}}</p>
+            {{/attempts.hasattempts}}
+        </div>
+    </form>
+    {{/attempts.canadd}}
+
+    <h3>{{#str}}calibration_comparison, mod_presenterai{{/str}}</h3>
+    {{#hasstale}}
+    <div class="alert alert-info d-flex flex-wrap align-items-center" role="status">
+        <span class="mr-2 me-2">{{staletext}}</span>
+        {{#canrescore}}
+        <form method="post" action="{{actionurl}}">
+            <input type="hidden" name="id" value="{{cmid}}">
+            <input type="hidden" name="sesskey" value="{{sesskey}}">
+            <input type="hidden" name="action" value="rescore">
+            <button type="submit" class="btn btn-secondary btn-sm">{{#str}}calibration_rescore, mod_presenterai{{/str}}</button>
+        </form>
+        {{/canrescore}}
+    </div>
+    {{/hasstale}}
+    {{#comparison.hascriteria}}
+    <p>{{#str}}calibration_comparison_intro, mod_presenterai{{/str}}</p>
+    {{#comparison.canapply}}
+    <form method="post" action="{{actionurl}}" class="mod-presenterai-calibrate-apply">
+        <input type="hidden" name="id" value="{{cmid}}">
+        <input type="hidden" name="sesskey" value="{{sesskey}}">
+        <input type="hidden" name="action" value="apply">
+    {{/comparison.canapply}}
+        <table class="generaltable mod-presenterai-calibrate-comparison">
+            <caption>{{#str}}calibration_caption_comparison, mod_presenterai{{/str}}</caption>
+            <thead>
+                <tr>
+                    <th scope="col">{{#str}}calibration_col_criterion, mod_presenterai{{/str}}</th>
+                    <th scope="col">{{#str}}calibration_col_n, mod_presenterai{{/str}}</th>
+                    <th scope="col">{{#str}}calibration_col_gap, mod_presenterai{{/str}}</th>
+                    <th scope="col">{{#str}}calibration_col_exact, mod_presenterai{{/str}}</th>
+                    <th scope="col">{{#str}}calibration_col_raterlevels, mod_presenterai{{/str}}</th>
+                    <th scope="col">{{#str}}calibration_col_adjustment, mod_presenterai{{/str}}</th>
+                    <th scope="col">{{#str}}calibration_col_before, mod_presenterai{{/str}}</th>
+                    <th scope="col">{{#str}}calibration_col_after, mod_presenterai{{/str}}</th>
+                    <th scope="col">{{#str}}calibration_col_notes, mod_presenterai{{/str}}</th>
+                    {{#comparison.canapply}}
+                    <th scope="col">{{#str}}calibration_col_apply, mod_presenterai{{/str}}</th>
+                    {{/comparison.canapply}}
+                </tr>
+            </thead>
+            <tbody>
+                {{#comparison.criteria}}
+                <tr>
+                    <th scope="row">{{name}}</th>
+                    <td>{{n}}</td>
+                    <td>{{gap}}</td>
+                    <td>{{exact}}</td>
+                    <td>{{raterlevels}}</td>
+                    <td>
+                        {{#offered}}{{#changes}}<div>{{.}}</div>{{/changes}}{{/offered}}
+                        {{^offered}}{{#str}}calibration_noadjustment, mod_presenterai{{/str}}{{/offered}}
+                    </td>
+                    <td>{{before}}</td>
+                    <td>{{after}}</td>
+                    <td>
+                        <ul class="list-unstyled mb-0">
+                            {{#warnings}}
+                            <li>{{.}}</li>
+                            {{/warnings}}
+                        </ul>
+                    </td>
+                    {{#comparison.canapply}}
+                    <td>
+                        {{#offered}}
+                        <input type="checkbox" id="{{inputid}}" name="apply[]" value="{{token}}" checked>
+                        <label class="accesshide" for="{{inputid}}">{{applyaria}}</label>
+                        {{/offered}}
+                    </td>
+                    {{/comparison.canapply}}
+                </tr>
+                {{/comparison.criteria}}
+            </tbody>
+        </table>
+        {{#comparison.canapply}}
+        <p>{{#str}}calibration_apply_intro, mod_presenterai{{/str}}</p>
+        <button type="submit" class="btn btn-primary">{{#str}}calibration_apply, mod_presenterai{{/str}}</button>
+    </form>
+        {{/comparison.canapply}}
+    {{/comparison.hascriteria}}
+    {{^comparison.hascriteria}}
+    <p class="mod-presenterai-placeholder">{{#str}}calibration_comparison_none, mod_presenterai{{/str}}</p>
+    {{/comparison.hascriteria}}
+</div>

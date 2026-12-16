@@ -1,0 +1,592 @@
+<?php
+// This file is part of Moodle - http://moodle.org/
+//
+// Moodle is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// Moodle is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+
+namespace mod_presenterai\output;
+
+use mod_presenterai\local\access;
+use mod_presenterai\local\calibration;
+use mod_presenterai\local\calibration_actions;
+use mod_presenterai\local\calibration_fit;
+use mod_presenterai\local\calibration_report;
+use mod_presenterai\local\calibration_samples;
+use mod_presenterai\local\rubric_manager;
+
+/**
+ * The "Calibrate scoring" page on calibrate.php, and its mark screen.
+ *
+ * Blind marking is enforced here: a sample's AI levels enter the exported context only when the
+ * viewer has saved their own mark for that sample, and the mark screen never carries them. A real
+ * attempt's learner is named, and the recording offered, only to a viewer with
+ * mod/presenterai:viewallattempts whom group mode lets see that learner; anyone else sees
+ * "Real attempt". While scoring runs on Moodle core AI the forms that call the AI, and Apply, are
+ * left out; Remove and deleting a sample stay. calibration_actions checks the same rules again on POST.
+ *
+ * @package    mod_presenterai
+ * @copyright  2026 Saylor Academy
+ * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ */
+final class calibrate_page implements \renderable, \templatable {
+    /** @var string The id of the mark screen's root, which mod_presenterai/grading is given for the player. */
+    public const MARK_ROOT_ID = 'mod-presenterai-calmark';
+
+    /** @var \stdClass The presenterai row. */
+    private \stdClass $instance;
+
+    /** @var \cm_info The course module. */
+    private \cm_info $cm;
+
+    /** @var \context_module The activity's context. */
+    private \context_module $context;
+
+    /** @var int The user viewing the page. */
+    private int $userid;
+
+    /** @var int The active group, 0 for all. */
+    private int $groupid;
+
+    /** @var string The rendered group selector, or ''. */
+    private string $groupselector;
+
+    /** @var array|null normalised name => eligible criterion, read once. */
+    private ?array $eligible = null;
+
+    /**
+     * Build the page.
+     *
+     * @param \stdClass $instance The presenterai row.
+     * @param \cm_info $cm The course module.
+     * @param \context_module $ctx The activity's context.
+     * @param int $userid The user viewing the page.
+     * @param int $groupid The active group, 0 for all.
+     * @param string $groupselector The rendered group selector, or ''.
+     */
+    public function __construct(
+        \stdClass $instance,
+        \cm_info $cm,
+        \context_module $ctx,
+        int $userid,
+        int $groupid = 0,
+        string $groupselector = ''
+    ) {
+        $this->instance = $instance;
+        $this->cm = $cm;
+        $this->context = $ctx;
+        $this->userid = $userid;
+        $this->groupid = $groupid;
+        $this->groupselector = $groupselector;
+    }
+
+    /**
+     * Context for templates/calibrate.mustache.
+     *
+     * @param \renderer_base $output The renderer.
+     * @return array
+     */
+    public function export_for_template(\renderer_base $output): array {
+        $available = calibration::available();
+        $canuseai = has_capability('mod/presenterai:useai', $this->context, $this->userid);
+        $canrescore = $available && $canuseai;
+        $report = calibration_report::build($this->instance, $this->context);
+        $samples = $this->samples();
+
+        return [
+            'cmid' => (int) $this->cm->id,
+            'actionurl' => (new \moodle_url('/mod/presenterai/calibrate.php'))->out(false),
+            'sesskey' => sesskey(),
+            'available' => $available,
+            'groupselector' => $this->groupselector,
+            'status' => $this->status($canrescore),
+            'pending' => (int) $report['pending'],
+            'haspending' => $report['pending'] > 0,
+            'pendingtext' => self::counted('calibration_pending', (int) $report['pending']),
+            'hasstale' => $report['stale'] > 0,
+            'staletext' => self::counted('calibration_stale', (int) $report['stale']),
+            'canrescore' => $canrescore,
+            'hassamples' => !empty($samples),
+            'samples' => $samples,
+            'cangenerate' => $available && $canuseai,
+            'generate' => ['default' => calibration_samples::DEFAULT_GENERATED, 'max' => calibration_samples::MAX_GENERATED],
+            'attempts' => $this->attempts($available && $canuseai),
+            'comparison' => $this->comparison($report),
+        ];
+    }
+
+    /**
+     * A sample the viewer may mark: this activity's, with text to read, and not still being written or failed.
+     *
+     * @param \stdClass $instance The presenterai row.
+     * @param int $sampleid The sample id from the request.
+     * @return \stdClass The sample row.
+     * @throws \moodle_exception calibration_samplenotfound, the same for a missing and a forbidden sample.
+     */
+    public static function markable_sample(\stdClass $instance, int $sampleid): \stdClass {
+        global $DB;
+
+        $sample = $DB->get_record('presenterai_calsample', ['id' => $sampleid, 'presenteraiid' => (int) $instance->id]);
+        $markable = [calibration_samples::STATUS_PENDING, calibration_samples::STATUS_SCORED];
+        if (!$sample || !in_array($sample->aistatus, $markable, true) || trim(calibration_samples::transcript($sample)) === '') {
+            throw new \moodle_exception('calibration_samplenotfound', 'mod_presenterai');
+        }
+        return $sample;
+    }
+
+    /**
+     * The calibratable criteria in rubric order, for the mark form.
+     *
+     * @return array[] A list of resolved criteria.
+     */
+    public function criteria(): array {
+        return array_values($this->eligible());
+    }
+
+    /**
+     * Context for templates/calibrate_mark.mustache. It never holds the AI's scores.
+     *
+     * @param \stdClass $sample A sample from markable_sample().
+     * @param string $formhtml The rendered calibration_mark_form.
+     * @return array
+     */
+    public function mark_context(\stdClass $sample, string $formhtml): array {
+        global $DB;
+
+        $number = $DB->count_records_select(
+            'presenterai_calsample',
+            'presenteraiid = ? AND id <= ?',
+            [(int) $this->instance->id, (int) $sample->id]
+        );
+        $label = get_string('calibration_samplenumber', 'mod_presenterai', $number);
+        $canplay = false;
+        $watcharia = '';
+        if ($sample->kind === calibration_samples::KIND_ATTEMPT) {
+            $rec = $DB->get_record('presenterai_recording', ['id' => (int) $sample->recordingid]);
+            $user = $rec ? $DB->get_record('user', ['id' => (int) $rec->userid]) : false;
+            $label = get_string('calibration_kind_attempt', 'mod_presenterai');
+            if ($rec && $user && $this->may_see($rec)) {
+                $canplay = true;
+                $label = $this->attempt_label($rec, $user);
+                $watcharia = get_string('grade_watch_aria', 'mod_presenterai', (object) [
+                    'name' => fullname($user),
+                    'date' => userdate((int) $rec->timecreated, get_string('strftimedatetimeshort', 'langconfig')),
+                ]);
+            }
+        }
+        return [
+            'rootid' => self::MARK_ROOT_ID,
+            'heading' => $label,
+            'canplay' => $canplay,
+            'recordingid' => $canplay ? (int) $sample->recordingid : 0,
+            'watcharia' => $watcharia,
+            'transcript' => nl2br(s(trim(calibration_samples::transcript($sample)))),
+            'form' => $formhtml,
+            'backurl' => (new \moodle_url('/mod/presenterai/calibrate.php', ['id' => (int) $this->cm->id]))->out(false),
+        ];
+    }
+
+    /**
+     * The status box: the active calibration, or why it stopped applying, or that there is none.
+     *
+     * @param bool $canrescore Whether the viewer may score the samples again now.
+     * @return array
+     */
+    private function status(bool $canrescore): array {
+        global $DB;
+
+        $state = calibration::state($this->instance, $this->context);
+        $row = $state['row'];
+        if ($row === null) {
+            return ['hasrow' => false, 'applies' => false, 'stopped' => false, 'reason' => '', 'offerrescore' => false,
+                'canremove' => false, 'summary' => '', 'tables' => []];
+        }
+        $reason = '';
+        if (!$state['applies']) {
+            $reasonkey = $state['reason'] !== '' ? $state['reason'] : 'unreadable';
+            $reason = get_string('calibration_reason_' . $reasonkey, 'mod_presenterai');
+        }
+        $user = $DB->get_record('user', ['id' => (int) $row->appliedby]);
+        $summary = get_string('calibration_status_summary', 'mod_presenterai', (object) [
+            'name' => $user ? fullname($user) : get_string('unknownuser'),
+            'date' => userdate((int) $row->timeapplied, get_string('strftimedatetimeshort', 'langconfig')),
+        ]);
+        $tables = [];
+        foreach ($row->tables as $key => $table) {
+            $tables[] = ['name' => $this->criterion_name((string) $key), 'changes' => self::changes($table)];
+        }
+        return [
+            'hasrow' => true,
+            'applies' => (bool) $state['applies'],
+            'stopped' => !$state['applies'],
+            'reason' => $reason,
+            'offerrescore' => $state['reason'] === calibration::REASON_MODEL && $canrescore,
+            'canremove' => true,
+            'summary' => $summary,
+            'tables' => $tables,
+        ];
+    }
+
+    /**
+     * The samples table's rows.
+     *
+     * @return array[]
+     */
+    private function samples(): array {
+        global $DB;
+
+        $list = calibration_samples::list((int) $this->instance->id);
+        $marks = calibration_samples::marks(array_keys($list));
+        $recids = [];
+        foreach ($list as $sample) {
+            if ($sample->kind === calibration_samples::KIND_ATTEMPT && !empty($sample->recordingid)) {
+                $recids[] = (int) $sample->recordingid;
+            }
+        }
+        $recs = $recids
+            ? $DB->get_records_list(
+                'presenterai_recording',
+                'id',
+                $recids,
+                '',
+                'id, presenteraiid, userid, attemptnumber, timecreated'
+            )
+            : [];
+        $users = $this->users(array_map(fn(\stdClass $rec): int => (int) $rec->userid, $recs));
+        $base = new \moodle_url('/mod/presenterai/calibrate.php', ['id' => (int) $this->cm->id]);
+
+        $rows = [];
+        $number = 0;
+        foreach ($list as $sample) {
+            $number++;
+            $mine = null;
+            foreach ($marks[(int) $sample->id] ?? [] as $mark) {
+                if ((int) $mark->userid === $this->userid) {
+                    $mine = $mark;
+                }
+            }
+            $rec = $recs[(int) $sample->recordingid] ?? null;
+            $plainlabel = get_string('calibration_samplenumber', 'mod_presenterai', $number);
+            $label = $plainlabel;
+            if ($sample->kind === calibration_samples::KIND_ATTEMPT) {
+                $user = $rec ? ($users[(int) $rec->userid] ?? null) : null;
+                $label = ($rec && $user && $this->may_see($rec))
+                    ? $this->attempt_label($rec, $user)
+                    : get_string('calibration_kind_attempt', 'mod_presenterai');
+            }
+            $canmark = $sample->usable
+                && in_array($sample->aistatus, [calibration_samples::STATUS_PENDING, calibration_samples::STATUS_SCORED], true)
+                && ($sample->kind === calibration_samples::KIND_ATTEMPT || trim((string) $sample->transcript) !== '');
+            $showai = $mine !== null && $sample->aistatus === calibration_samples::STATUS_SCORED;
+            $ailevels = $showai ? $this->ai_levels((string) $sample->aiscores) : [];
+            $rows[] = [
+                'id' => (int) $sample->id,
+                'number' => $number,
+                'label' => $label,
+                'kind' => get_string('calibration_kind_' . $sample->kind, 'mod_presenterai'),
+                'length' => self::length($sample),
+                'status' => self::status_text($sample),
+                'canmark' => $canmark,
+                'markurl' => (new \moodle_url($base, ['action' => 'mark', 'sampleid' => (int) $sample->id]))->out(false),
+                'marklabel' => get_string($mine ? 'calibration_editmarks' : 'calibration_score', 'mod_presenterai'),
+                'markaria' => get_string(
+                    $mine ? 'calibration_editmarks_aria' : 'calibration_score_aria',
+                    'mod_presenterai',
+                    $plainlabel
+                ),
+                'raters' => count($marks[(int) $sample->id] ?? []),
+                'showai' => $showai && !empty($ailevels),
+                'ailevels' => $ailevels,
+                'candelete' => true,
+                'deletearia' => get_string('calibration_delete_aria', 'mod_presenterai', $plainlabel),
+            ];
+        }
+        return $rows;
+    }
+
+    /**
+     * The "Add real attempts" form's context.
+     *
+     * @param bool $mayuseai Whether calibration is available and the viewer may use the AI.
+     * @return array ['canadd' => bool, 'hasattempts' => bool, 'list' => array[]].
+     */
+    private function attempts(bool $mayuseai): array {
+        $canadd = $mayuseai && has_capability('mod/presenterai:viewallattempts', $this->context, $this->userid);
+        if (!$canadd) {
+            return ['canadd' => false, 'hasattempts' => false, 'list' => []];
+        }
+        $recs = calibration_actions::pickable_attempts($this->instance, $this->cm, $this->context, $this->userid, $this->groupid);
+        $users = $this->users(array_map(fn(\stdClass $rec): int => (int) $rec->userid, $recs));
+        $list = [];
+        foreach ($recs as $rec) {
+            if (!isset($users[(int) $rec->userid])) {
+                continue;
+            }
+            $list[] = [
+                'id' => (int) $rec->id,
+                'inputid' => 'mod-presenterai-calattempt-' . (int) $rec->id,
+                'label' => $this->attempt_label($rec, $users[(int) $rec->userid]),
+            ];
+        }
+        return ['canadd' => true, 'hasattempts' => !empty($list), 'list' => $list];
+    }
+
+    /**
+     * The comparison table and the Apply form.
+     *
+     * @param array $report As calibration_report::build() returns it.
+     * @return array ['hascriteria' => bool, 'canapply' => bool, 'samples' => int, 'criteria' => array[]].
+     */
+    private function comparison(array $report): array {
+        $rows = [];
+        $anyoffered = false;
+        foreach ($report['criteria'] as $criterion) {
+            $offered = !empty($criterion['offered']);
+            $anyoffered = $anyoffered || $offered;
+            $levels = [];
+            foreach ($criterion['raterlevels'] as $level => $count) {
+                $levels[] = get_string('calibration_levelcount', 'mod_presenterai', (object) [
+                    'level' => $level,
+                    'count' => $count,
+                ]);
+            }
+            $rows[] = [
+                'name' => $this->criterion_name((string) $criterion['key'], (string) $criterion['name']),
+                'n' => (int) $criterion['n'],
+                'gap' => format_float((float) $criterion['gap'], 2),
+                'exact' => get_string('calibration_exactof', 'mod_presenterai', (object) [
+                    'exact' => (int) $criterion['exact'],
+                    'n' => (int) $criterion['n'],
+                ]),
+                'raterlevels' => implode(', ', $levels),
+                'offered' => $offered,
+                'changes' => $offered ? self::changes($criterion['table']) : [],
+                'before' => format_float((float) $criterion['before'], 2),
+                'after' => format_float((float) $criterion['after'], 2),
+                'warnings' => $this->warnings($criterion),
+                'token' => $offered ? calibration_actions::key_token((string) $criterion['key']) : '',
+                'inputid' => 'mod-presenterai-calapply-' . count($rows),
+                'applyaria' => get_string('calibration_apply_aria', 'mod_presenterai', $this->criterion_name(
+                    (string) $criterion['key'],
+                    (string) $criterion['name']
+                )),
+            ];
+        }
+        return [
+            'hascriteria' => !empty($rows) && $report['samples'] > 0,
+            'canapply' => !empty($report['available']) && $anyoffered,
+            'samples' => (int) $report['samples'],
+            'criteria' => $rows,
+        ];
+    }
+
+    /**
+     * The warnings and notes shown beside one criterion of the comparison.
+     *
+     * @param array $criterion One entry of the report's criteria.
+     * @return string[]
+     */
+    private function warnings(array $criterion): array {
+        $out = [];
+        if ($criterion['n'] < calibration_fit::MIN_PER_CRITERION) {
+            $out[] = get_string('calibration_warn_few', 'mod_presenterai', (object) [
+                'n' => (int) $criterion['n'],
+                'min' => calibration_fit::MIN_PER_CRITERION,
+            ]);
+        }
+        if (!empty($criterion['fewtop'])) {
+            $out[] = get_string('calibration_warn_fewtop', 'mod_presenterai', (int) $criterion['max']);
+        }
+        foreach ($criterion['mixed'] as $mixed) {
+            $parts = [];
+            foreach ($mixed['levels'] as $level => $count) {
+                $parts[] = get_string('calibration_mixedcount', 'mod_presenterai', (object) ['level' => $level, 'count' => $count]);
+            }
+            $out[] = get_string('calibration_warn_mixed', 'mod_presenterai', (object) [
+                'ai' => (int) $mixed['ai'],
+                'levels' => implode(', ', $parts),
+            ]);
+        }
+        if (!empty($criterion['audio'])) {
+            $out[] = get_string('calibration_warn_audio', 'mod_presenterai');
+        }
+        if ($criterion['raterspread'] !== null) {
+            $out[] = get_string('calibration_raterspread', 'mod_presenterai', format_float((float) $criterion['raterspread'], 2));
+        }
+        return $out;
+    }
+
+    /**
+     * A sample's AI levels for the eligible criteria the AI assessed, in the order the AI listed them.
+     *
+     * @param string $json The stored aiscores.
+     * @return array[] A list of ['name' => string, 'level' => int].
+     */
+    private function ai_levels(string $json): array {
+        $decoded = json_decode($json, true);
+        if (!is_array($decoded)) {
+            return [];
+        }
+        $eligible = $this->eligible();
+        $out = [];
+        foreach ($decoded as $entry) {
+            if (!is_array($entry) || !isset($entry['name']) || !is_string($entry['name']) || empty($entry['assessed'])) {
+                continue;
+            }
+            $key = rubric_manager::normalise_name($entry['name']);
+            if (!isset($eligible[$key]) || !is_numeric($entry['score'] ?? null)) {
+                continue;
+            }
+            $out[] = ['name' => $this->criterion_name($key), 'level' => (int) $entry['score']];
+        }
+        return $out;
+    }
+
+    /**
+     * Whether the viewer may see a real attempt's learner and recording.
+     *
+     * @param \stdClass $rec The recording row, with userid and presenteraiid.
+     * @return bool
+     */
+    private function may_see(\stdClass $rec): bool {
+        return (int) $rec->presenteraiid === (int) $this->instance->id
+            && has_capability('mod/presenterai:viewallattempts', $this->context, $this->userid)
+            && access::may_view($rec, $this->context, $this->userid);
+    }
+
+    /**
+     * "Name, attempt N, date" for a real attempt.
+     *
+     * @param \stdClass $rec The recording row.
+     * @param \stdClass $user The learner, with name fields.
+     * @return string Plain text.
+     */
+    private function attempt_label(\stdClass $rec, \stdClass $user): string {
+        return get_string('calibration_attemptlabel', 'mod_presenterai', (object) [
+            'name' => fullname($user),
+            'attempt' => (int) $rec->attemptnumber,
+            'date' => userdate((int) $rec->timecreated, get_string('strftimedatetimeshort', 'langconfig')),
+        ]);
+    }
+
+    /**
+     * Users with their name fields, by id.
+     *
+     * @param int[] $ids User ids.
+     * @return \stdClass[]
+     */
+    private function users(array $ids): array {
+        global $DB;
+
+        $ids = array_values(array_unique($ids));
+        if (empty($ids)) {
+            return [];
+        }
+        $fields = \core_user\fields::for_name()->get_sql('', false, '', '', false)->selects;
+        return $DB->get_records_list('user', 'id', $ids, '', 'id, ' . $fields);
+    }
+
+    /**
+     * The eligible criteria by normalised name, read once.
+     *
+     * @return array[]
+     */
+    private function eligible(): array {
+        if ($this->eligible === null) {
+            $this->eligible = calibration::eligible(
+                rubric_manager::resolve($this->instance, $this->context)['criteria'],
+                $this->instance
+            );
+        }
+        return $this->eligible;
+    }
+
+    /**
+     * A criterion's name as plain text for the template to escape.
+     *
+     * @param string $key The normalised name.
+     * @param string $fallback The name to use when the rubric no longer has it; the key when ''.
+     * @return string
+     */
+    private function criterion_name(string $key, string $fallback = ''): string {
+        $eligible = $this->eligible();
+        $name = isset($eligible[$key]) ? (string) $eligible[$key]['name'] : ($fallback !== '' ? $fallback : $key);
+        return format_string($name, true, ['context' => $this->context, 'escape' => false]);
+    }
+
+    /**
+     * An adjustment table in words: "AI 5 becomes 4" for each level that moves.
+     *
+     * @param array $table AI level => reported level.
+     * @return string[]
+     */
+    private static function changes(array $table): array {
+        $out = [];
+        foreach ($table as $from => $to) {
+            if ((int) $from !== (int) $to) {
+                $out[] = get_string('calibration_change', 'mod_presenterai', (object) ['from' => (int) $from, 'to' => (int) $to]);
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * A sample's length: its duration, or for a written one with none, its word count.
+     *
+     * @param \stdClass $sample The sample row.
+     * @return string
+     */
+    private static function length(\stdClass $sample): string {
+        if ((int) $sample->durationseconds > 0) {
+            return attempt_row::duration((int) $sample->durationseconds);
+        }
+        $text = trim((string) ($sample->transcript ?? ''));
+        if ($text === '') {
+            return '';
+        }
+        return get_string('calibration_words', 'mod_presenterai', count(preg_split('/\s+/u', $text)));
+    }
+
+    /**
+     * The AI status cell. Writing and waiting samples say for how long, so a stuck one shows.
+     *
+     * @param \stdClass $sample The sample row, with 'usable'.
+     * @return string
+     */
+    private static function status_text(\stdClass $sample): string {
+        if (!$sample->usable) {
+            return get_string('calibration_status_gone', 'mod_presenterai');
+        }
+        switch ($sample->aistatus) {
+            case calibration_samples::STATUS_GENERATING:
+            case calibration_samples::STATUS_PENDING:
+                return get_string('calibration_status_' . $sample->aistatus, 'mod_presenterai', format_time(
+                    max(0, time() - (int) $sample->timecreated)
+                ));
+            case calibration_samples::STATUS_SCORED:
+                return get_string('calibration_status_scored', 'mod_presenterai');
+            default:
+                return get_string('calibration_status_failed', 'mod_presenterai');
+        }
+    }
+
+    /**
+     * A counted sentence, with its own string for exactly one.
+     *
+     * @param string $key The string for many; key . '_one' is the one for one.
+     * @param int $count The count.
+     * @return string
+     */
+    private static function counted(string $key, int $count): string {
+        return get_string($count === 1 ? $key . '_one' : $key, 'mod_presenterai', $count);
+    }
+}
