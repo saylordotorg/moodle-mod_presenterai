@@ -27,6 +27,10 @@ use mod_presenterai\local\rubric_manager;
 use mod_presenterai\local\score_manager;
 use mod_presenterai\local\scorer;
 
+defined('MOODLE_INTERNAL') || die();
+
+require_once(__DIR__ . '/video_vision_test.php');
+
 /**
  * The scorer: transcription, the scoring call, the allowlist, and what it writes.
  *
@@ -507,6 +511,89 @@ final class scorer_test extends \advanced_testcase {
         $decoded = score_manager::decode_criteria($score);
         $this->assertSame(5, $decoded[0]['ai_score']);
         $this->assertTrue($decoded[0]['calibrated']);
+    }
+
+    /**
+     * A calibrated video attempt with usable visual evidence: the calibration keys survive the visual
+     * pipeline and reapply_rubric(), a visual criterion is left alone, a rescore adjusts once, and the
+     * gradebook gets the adjusted percentage.
+     *
+     * @return void
+     */
+    public function test_calibrated_video_attempt_with_visual_evidence(): void {
+        global $CFG, $DB;
+        require_once($CFG->libdir . '/gradelib.php');
+
+        set_config('visualsummaryjudge', 0, 'mod_presenterai');
+        $DB->update_record('presenterai', (object) ['id' => $this->instance->id, 'mode' => 'video', 'videovision' => 1]);
+        $rubric = $this->gen->create_rubric([
+            'contextid' => $this->ctx->id,
+            'type' => 'video',
+            'criteria' => json_encode(rubric_manager::preset_criteria(rubric_manager::PRESET_PRACTICE, true)),
+        ]);
+        $DB->set_field('presenterai', 'rubricid', $rubric->id, ['id' => $this->instance->id]);
+        $this->instance = $DB->get_record('presenterai', ['id' => $this->instance->id], '*', MUST_EXIST);
+        $criteria = rubric_manager::resolve($this->instance, $this->ctx)['criteria'];
+        $target = null;
+        $visual = null;
+        $scores = [];
+        foreach ($criteria as $criterion) {
+            $scores[$criterion['name']] = [5, true];
+            if (!empty($criterion['visual'])) {
+                $visual ??= $criterion['name'];
+            } else if (empty($criterion['audio'])) {
+                $target ??= $criterion['name'];
+            }
+        }
+        $this->assertNotNull($target);
+        $this->assertNotNull($visual);
+        $answer = json_decode(self::answer($scores), true);
+        $answer['visual_summary'] = 'Your eyes were on the lens, which made the talk feel direct.';
+        $answer = json_encode($answer);
+
+        route_resolver::set_test_stt(self::fake_stt([]));
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, self::fake_client([$answer, $answer]));
+        // Saved under the scoring model above. 5 goes to 4 and 4 to 3: applying it twice would give 3.
+        $calid = calibration::save(
+            $this->instance,
+            $this->ctx,
+            [rubric_manager::normalise_name($target) => [1 => 1, 2 => 2, 3 => 3, 4 => 3, 5 => 4]],
+            [],
+            2
+        );
+        $this->assertTrue(calibration::state($this->instance, $this->ctx)['applies']);
+        route_resolver::set_test_client(route_resolver::PURPOSE_VISION, video_vision_test::fake_client([
+            json_encode(['note' => 'The speaker looks at the lens.', 'unusable_frames' => 0, 'confidence' => 'high']),
+            json_encode(['note' => 'The speaker looks at the lens.', 'unusable_frames' => 0, 'confidence' => 'high']),
+        ]));
+        $sheet = random_string(16) . '.jpg';
+        $rec = $this->recording_with_media(['transcript' => self::TRANSCRIPT, 'frameskey' => $sheet]);
+        get_file_storage()->create_file_from_string([
+            'contextid' => $this->ctx->id, 'component' => 'mod_presenterai', 'filearea' => 'frames',
+            'itemid' => $rec->id, 'filepath' => '/', 'filename' => $sheet,
+        ], video_vision_test::bright_sheet());
+
+        foreach ([false, true] as $rescore) {
+            $this->score((int) $rec->id, true, $rescore);
+
+            $score = score_manager::current_score((int) $rec->id);
+            $this->assertNotNull($score, $rescore ? 'rescore' : 'first score');
+            $this->assertSame('summary', $score->visualstatus);
+            $byname = array_column(json_decode($score->scores, true), null, 'name');
+            $this->assertSame(4, $byname[$target]['score'], $rescore ? 'The rescore adjusted twice.' : 'Not adjusted.');
+            $this->assertSame(5, $byname[$target]['ai_score']);
+            $this->assertTrue($byname[$target]['calibrated']);
+            $this->assertSame($calid, $byname[$target]['calibrationid']);
+            $this->assertArrayHasKey($visual, $byname);
+            $this->assertSame(5, $byname[$visual]['score']);
+            $this->assertArrayNotHasKey('calibrated', $byname[$visual]);
+
+            $grades = grade_get_grades($this->course->id, 'mod', 'presenterai', $this->instance->id, $this->learner->id);
+            $grade = (float) $grades->items[0]->grades[$this->learner->id]->grade;
+            $this->assertEqualsWithDelta(100 * (int) $score->rawsum / (int) $score->rawmax, $grade, 0.01);
+            $this->assertLessThan(100.0, $grade, 'The gradebook got the AI\'s own score.');
+        }
+        $this->assertSame(2, $DB->count_records('presenterai_score', ['recordingid' => $rec->id, 'origin' => 'ai']));
     }
 
     /**
