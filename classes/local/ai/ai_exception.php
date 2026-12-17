@@ -73,6 +73,9 @@ class ai_exception extends \moodle_exception {
     /** @var string The reply hit its output token limit before it finished. */
     public const TRUNCATED = 'truncated';
 
+    /** @var string The recording is longer than its activity allows (measured, or counted by the provider). */
+    public const TOO_LONG = 'too_long';
+
     /** @var string[] The reasons worth retrying. */
     public const TRANSIENT_REASONS = [
         self::RATE_LIMITED, self::HTTP_429, self::HTTP_5XX, self::TIMEOUT, self::NETWORK,
@@ -86,6 +89,9 @@ class ai_exception extends \moodle_exception {
 
     /** @var int For rate_limited: seconds until the limiter's window ends, 0 when unknown. */
     public int $retryafter = 0;
+
+    /** @var int|null For too_long: the recording's measured length in seconds, null when not known. */
+    public ?int $seconds = null;
 
     /**
      * Build the exception.

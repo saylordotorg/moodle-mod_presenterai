@@ -22,6 +22,7 @@ use core_external\external_multiple_structure;
 use core_external\external_single_structure;
 use core_external\external_value;
 use mod_presenterai\local\access;
+use mod_presenterai\local\deck_cache;
 use mod_presenterai\local\deck_renderer;
 use mod_presenterai\local\recording_manager;
 use mod_presenterai\local\storage\store_factory;
@@ -111,7 +112,8 @@ class get_playback extends external_api {
         if (!empty($rec->deckkey) && !empty($rec->slidetimeline) && deck_renderer::is_available()) {
             $path = $store->fetch_to_file((string) $rec->deckkey, 'pdf', recording_manager::MAX_DECK_BYTES);
             if ($path !== null) {
-                $result['pages'] = deck_renderer::render_to_datauris($path);
+                // Busy (null) plays without slides, as a deck that can't be rendered does.
+                $result['pages'] = deck_cache::pages($path, (int) $USER->id) ?? [];
             }
         }
         if (!empty($rec->deckkey)) {

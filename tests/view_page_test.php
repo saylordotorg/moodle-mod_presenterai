@@ -625,7 +625,7 @@ final class view_page_test extends \advanced_testcase {
      * @return void
      */
     public function test_card_waiting_and_latest_row(): void {
-        global $PAGE;
+        global $PAGE, $DB;
 
         $this->require_other_slices();
         $this->resetAfterTest();
@@ -652,6 +652,16 @@ final class view_page_test extends \advanced_testcase {
         $card = $this->export($instance, $course, $context, $student)['latest'];
         $this->assertSame((int) $failed->id, $card['recid']);
         $this->assertTrue($card['failed']);
+        $this->assertFalse($card['toolong']);
+
+        // 0.10.1: a failed attempt measured longer than the activity allows says so instead.
+        $limit = \mod_presenterai\local\media_length::limit_seconds($DB->get_record('presenterai', ['id' => $instance->id]));
+        $DB->set_field('presenterai_recording', 'durationseconds', $limit + 1, ['id' => $failed->id]);
+        $card = $this->export($instance, $course, $context, $student)['latest'];
+        $this->assertFalse($card['failed']);
+        $this->assertTrue($card['toolong']);
+        $html = $PAGE->get_renderer('core')->render_from_template('mod_presenterai/latest', $card);
+        $this->assertStringContainsString(get_string('card_toolong_note', 'mod_presenterai'), $html);
 
         $this->assertNull(view_page::latest_row([['statuscode' => 'abandoned']]));
     }
