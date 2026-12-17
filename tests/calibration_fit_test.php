@@ -129,11 +129,11 @@ final class calibration_fit_test extends \basic_testcase {
     }
 
     /**
-     * Eight samples fit but are under the minimum.
+     * Eight samples fit and are offered; six of them are under the minimum.
      *
      * @return void
      */
-    public function test_eight_mostly_middling_samples_fit_but_are_not_offered(): void {
+    public function test_eight_mostly_middling_samples_fit_and_are_offered(): void {
         // Shaped like the 2026-12-15 SME check: the AI gave 5, the SME mostly 4.
         $pairs = [
             ['ai' => 5, 'human' => 3.0], ['ai' => 5, 'human' => 3.0], ['ai' => 5, 'human' => 4.0],
@@ -141,6 +141,7 @@ final class calibration_fit_test extends \basic_testcase {
             ['ai' => 5, 'human' => 4.0], ['ai' => 5, 'human' => 5.0],
         ];
         $this->assertSame(4, calibration_fit::fit($pairs, 5)[5]);
-        $this->assertFalse(calibration_fit::offered($pairs, 5), 'Eight samples is under the minimum of ten.');
+        $this->assertTrue(calibration_fit::offered($pairs, 5), 'Eight samples is over the minimum of seven.');
+        $this->assertFalse(calibration_fit::offered(array_slice($pairs, 0, 6), 5), 'Six samples is under the minimum of seven.');
     }
 }
