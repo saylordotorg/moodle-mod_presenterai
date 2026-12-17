@@ -37,8 +37,13 @@ final class calibration_fit {
     /** @var int Fewest samples at one AI level before that level is adjusted. */
     public const MIN_PER_LEVEL = 3;
 
-    /** @var int Fewest samples for a criterion before an adjustment is offered. */
-    public const MIN_PER_CRITERION = 10;
+    /**
+     * @var int Fewest samples for a criterion before an adjustment is offered.
+     *
+     * 7 from 0.10.1, down from 10: an SME's first round of blind scoring is often 7 or 8 speeches,
+     * and the per level minimum and the leave-one-out test still have to pass (DECISIONS.md D42).
+     */
+    public const MIN_PER_CRITERION = 7;
 
     /** @var int Most levels a result may move from the AI level. */
     public const MAX_SHIFT = 1;
