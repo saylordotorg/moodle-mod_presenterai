@@ -44,9 +44,14 @@ use mod_presenterai\local\storage\store_factory;
  * The limit applies only to OpenAI's own endpoint. A self hosted endpoint has
  * no known limit, so a file is sent to it whole.
  *
+ * Before any of that is returned, the fetched file is measured
+ * (media_length), and one longer than the activity allows fails with
+ * too_long, so no AI call is paid for on it. A length that can't be measured
+ * lets the file through: the Gemini token check in the scorer is the backstop.
+ *
  * choose(), segment_seconds() and order_segments() are pure, so the rules can
- * be tested without ffmpeg or a store; prepare() does the fetching and the
- * cutting.
+ * be tested without ffmpeg or a store; prepare() does the fetching, the
+ * measuring and the cutting.
  *
  * @package    mod_presenterai
  * @copyright  2026 Saylor Academy
@@ -168,11 +173,14 @@ final class transcription_source {
      *
      * @param \stdClass $rec The recording row.
      * @param int $limit The transcription service's upload limit in bytes, 0 for none.
+     * @param int $maxseconds The longest recording allowed, media_length::limit_seconds(), 0 for no check.
      * @return array ['files' => list of ['path' => string, 'mime' => string] in order,
-     *     'source' => one of SOURCE_*, 'workdir' => a directory to remove afterwards, or ''].
-     * @throws ai_exception too_large when nothing fits; network when the store can't be read.
+     *     'source' => one of SOURCE_*, 'workdir' => a directory to remove afterwards, or '',
+     *     'seconds' => the measured length in whole seconds, or null when unknown].
+     * @throws ai_exception too_large when nothing fits; too_long when the file is measured longer
+     *     than $maxseconds, with the length in its seconds property; network when the store can't be read.
      */
-    public static function prepare(\stdClass $rec, int $limit): array {
+    public static function prepare(\stdClass $rec, int $limit, int $maxseconds = 0): array {
         $ffmpeg = self::ffmpeg_path();
         $hasaudio = !empty($rec->audiokey);
         $source = self::choose($hasaudio, (string) ($rec->mode ?? 'video'), (int) ($rec->sizebytes ?? 0), $limit, $ffmpeg !== '');
@@ -205,9 +213,26 @@ final class transcription_source {
             throw new ai_exception('network', true, 'The recording could not be fetched from storage.');
         }
 
+        // Measured before anything is sent or cut, because the browser's own
+        // figure for the length is only a claim.
+        $seconds = media_length::measure($path);
+        if ($maxseconds > 0 && $seconds !== null && $seconds > $maxseconds) {
+            $e = ai_exception::for_reason(
+                ai_exception::TOO_LONG,
+                'The ' . $source . ' file is ' . $seconds . ' seconds long, over the ' . $maxseconds . ' second limit'
+            );
+            $e->seconds = $seconds;
+            throw $e;
+        }
+
         $fits = $limit <= 0 || filesize($path) <= $limit;
         if ($source !== self::SOURCE_EXTRACT && $fits) {
-            return ['files' => [['path' => $path, 'mime' => self::MIMETYPES[$ext]]], 'source' => $source, 'workdir' => ''];
+            return [
+                'files' => [['path' => $path, 'mime' => self::MIMETYPES[$ext]]],
+                'source' => $source,
+                'workdir' => '',
+                'seconds' => $seconds,
+            ];
         }
         if ($ffmpeg === '') {
             throw ai_exception::for_reason(
@@ -230,6 +255,7 @@ final class transcription_source {
                     'files' => [['path' => $path, 'mime' => self::MIMETYPES[$ext]]],
                     'source' => self::SOURCE_RECORDING,
                     'workdir' => $workdir,
+                    'seconds' => $seconds,
                 ];
             }
             throw $e;
@@ -240,7 +266,38 @@ final class transcription_source {
             }
         }
 
-        return ['files' => $segments, 'source' => $source, 'workdir' => $workdir];
+        return ['files' => $segments, 'source' => $source, 'workdir' => $workdir, 'seconds' => $seconds];
+    }
+
+    /**
+     * A file's length as ffmpeg decodes it, or null when ffmpeg can't read it.
+     *
+     * The audio is decoded to the null muxer, which costs no disk, and the
+     * length is the last out_time ffmpeg writes to its progress file. Both
+     * out_time_us and out_time_ms are in microseconds (ffmpeg's _ms has
+     * always been microseconds).
+     *
+     * @param string $path The file.
+     * @return float|null Seconds.
+     */
+    public static function ffmpeg_seconds(string $path): ?float {
+        $dir = make_request_directory();
+        $progress = $dir . '/progress.txt';
+        $args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-progress', $progress, '-i', $path, '-vn', '-f', 'null', '-'];
+        try {
+            if (self::run_ffmpeg($args) !== 0 || !is_readable($progress)) {
+                return null;
+            }
+            $text = (string) file_get_contents($progress);
+        } finally {
+            remove_dir($dir);
+        }
+        if (!preg_match_all('/^out_time_(?:us|ms)=(\d+)\s*$/m', $text, $matches)) {
+            return null;
+        }
+        $micros = (int) end($matches[1]);
+
+        return $micros > 0 ? $micros / 1000000 : null;
     }
 
     /**

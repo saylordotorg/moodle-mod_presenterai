@@ -48,6 +48,7 @@
     * recorded - When the attempt was recorded.
     * length - Its length, m:ss.
     * status - Its status label.
+    * toolongnote - Why a failed attempt wasn't scored, when it was too long, or ''.
     * inreview - Whether its AI score and feedback are held for review.
     * canrelease - Whether to offer the Release button.
     * mediaavailable - Whether the recording's media still exists.
@@ -113,7 +114,7 @@
         <dt class="col-sm-3">{{#str}}col_length, mod_presenterai{{/str}}</dt>
         <dd class="col-sm-9">{{length}}</dd>
         <dt class="col-sm-3">{{#str}}col_status, mod_presenterai{{/str}}</dt>
-        <dd class="col-sm-9">{{status}}</dd>
+        <dd class="col-sm-9">{{status}}{{#toolongnote}}<br><small>{{toolongnote}}</small>{{/toolongnote}}</dd>
     </dl>
     <div class="mod-presenterai-grade-columns">
         <div class="mod-presenterai-grade-evidence">

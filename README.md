@@ -2,7 +2,14 @@
 
 An activity module in which a learner records a video or audio presentation in the browser, optionally presents a PDF slide deck while speaking, and receives a transcript, a rubric score and written per criterion feedback.
 
-> **Status: v0.10.0 (beta).** It's ready to try on a test or staging site. It isn't in the Moodle plugins directory yet, and it's English only for now. 0.5.0 added the importer for SOLA's old speech tool (a command line tool, see [the runbook](docs/MIGRATION-RUNBOOK.md)). 0.5.1 stores the S3 secret encrypted. 0.5.2 answers the Moodle plugins directory review: a LICENSE file, explicit capability checks, stricter parameter types and database calls, and the model prompts and rubric defaults read through Moodle's string API. 0.5.3 keeps developer-only files out of the release ZIP and takes a developer's local paths out of the design docs. Releases, each with a ZIP and notes, are on the [releases page](https://github.com/saylordotorg/moodle-mod_presenterai/releases).
+> **Status: v0.10.1 (beta).** It's ready to try on a test or staging site. It isn't in the Moodle plugins directory yet, and it's English only for now. 0.5.0 added the importer for SOLA's old speech tool (a command line tool, see [the runbook](docs/MIGRATION-RUNBOOK.md)). 0.5.1 stores the S3 secret encrypted. 0.5.2 answers the Moodle plugins directory review: a LICENSE file, explicit capability checks, stricter parameter types and database calls, and the model prompts and rubric defaults read through Moodle's string API. 0.5.3 keeps developer-only files out of the release ZIP and takes a developer's local paths out of the design docs. Releases, each with a ZIP and notes, are on the [releases page](https://github.com/saylordotorg/moodle-mod_presenterai/releases).
+
+## What's new in 0.10.1
+
+Two limits on what a learner's upload can cost the site. No new table, column or setting.
+
+- **A recording longer than the activity allows isn't sent to the AI.** Before, the length the browser reported was only capped, and the file itself was never checked, so a longer file was transcribed and scored at the site's cost. Now the server measures the file before any AI call. With "Path to ffmpeg" set, the server measures the length exactly. Without it, the plugin reads the length from the file (WebM, MP4 and M4A, Ogg and WAV) and, on Gemini transcription, checks it against the length Gemini reports after the first call. A recording longer than the activity's time limit plus a minute (the site's maximum caps the activity's limit) fails as too long. It isn't scored, it doesn't count toward the learner's attempts, the learner's page and the grading page say why, and a teacher can still grade it by hand. When the Gemini check is what catches it, that one transcription call has been paid for and is logged, and nothing after it runs. The stored length is corrected to the measured one when they differ by more than 2 seconds, so teachers and the AI spend log see the real length. A file whose length can't be read goes through as before. DECISIONS.md D43.
+- **A slide deck is rendered once.** The recorder and the playback page used to run Ghostscript on the learner's PDF on every request, inside the web request. Rendered slide images are now cached on the server for up to 24 hours, keyed by the PDF's content, and each user renders one deck at a time. A second request while one is rendering waits up to 10 seconds; then the recorder says "Your slides are still being prepared. Wait a moment, then choose the file again." and playback shows the recording without slides. A PDF that renders to nothing isn't tried again for 10 minutes. The hourly cleanup task removes old entries, and purging all caches clears them.
 
 ## What's new in 0.10.0
 
@@ -149,10 +156,10 @@ The Moodle plugins directory review found six things ([issues 12 to 17](https://
 
 - Moodle 4.5 or later (`$plugin->requires = 2024100700`).
 - PHP 8.1, 8.2 or 8.3.
-- Ghostscript, for rendering PDF slide decks. This is core's existing `$CFG->pathtogs` setting, which `mod_assign`'s annotate PDF feature already depends on. Without it, slide decks are unavailable and everything else works.
+- Ghostscript, for rendering PDF slide decks. This is core's existing `$CFG->pathtogs` setting, which `mod_assign`'s annotate PDF feature already depends on. Without it, slide decks are unavailable and everything else works. Rendered slide images are cached in Moodle's local cache directory for up to 24 hours.
 - A modern browser with `MediaRecorder` support, for recording.
 - For AI features, at least one of: Moodle's core AI subsystem configured with a provider, or an API key for Claude, OpenAI or Gemini, plus a Whisper compatible speech to text endpoint. See the AI section below, which explains why those are not interchangeable.
-- Optional: ffmpeg on the server (the "Path to ffmpeg" setting). Without it everything works; with it, older or unusual video recordings that are over OpenAI's 25 MB transcription limit can still be transcribed. See "Transcribing long recordings" below.
+- Optional: ffmpeg on the server (the "Path to ffmpeg" setting). Without it everything works; with it, older or unusual video recordings that are over OpenAI's 25 MB transcription limit can still be transcribed, and the server measures each recording's length exactly before any AI call. Without it, the plugin reads the length from the file and checks it against what Gemini reports after the first call. See "Transcribing long recordings" below.
 
 ## Storage
 
@@ -224,6 +231,8 @@ OpenAI's transcription endpoint accepts files of up to 25 MB. To stay under it, 
 
 When the file chosen is still over 25 MB (a very long recording) and ffmpeg is available, it's cut into parts that each fit, transcribed in order and joined. Without ffmpeg the attempt fails as too large rather than being sent. A self hosted transcription endpoint has no such limit, so files go to it whole.
 
+Before any of that is sent, the file chosen is measured. With ffmpeg the server measures the length exactly; without it the plugin reads the length from the file, and on Gemini transcription it also checks the length Gemini reports after the first call. A recording longer than the activity's time limit plus a minute fails as too long and isn't scored; a teacher can still grade it by hand. A file whose length can't be read is sent as before.
+
 The audio track is stored, deleted, pruned, exported, backed up and restored with the video, on both storage backends. It's never offered for playback or download.
 
 ## AI back ends
@@ -242,13 +251,15 @@ Other things worth knowing:
 - Core AI's per user policy acceptance is not enforced by core on the plugin's behalf. If you want that consent step, enable it in this plugin's settings.
 - All AI work runs in a scheduled or adhoc task, never in the learner's web request.
 
-Every AI call is logged with the route, provider, model, token counts, image count, audio seconds and an estimated cost, and the Submissions page shows each learner's estimated AI spend in the activity. There's no CSV export of the log and no site-wide spend cap. What bounds spend is per learner: each learner's AI calls are rate limited (scoring 20 an hour, transcription 12 and image analysis 10 per 10 minutes), the activity's attempt limit, and at most 10 unfinished attempts open at once. A site that needs a hard monthly ceiling should set one with its AI provider.
+Every AI call is logged with the route, provider, model, token counts, image count, audio seconds and an estimated cost, and the Submissions page shows each learner's estimated AI spend in the activity. There's no CSV export of the log and no site-wide spend cap. What bounds spend is per learner: each learner's AI calls are rate limited (scoring 20 an hour, transcription 12 and image analysis 10 per 10 minutes), the activity's attempt limit, at most 10 unfinished attempts open at once, and the length check: a recording longer than the activity allows is measured and refused before it's sent (see "Transcribing long recordings"). A site that needs a hard monthly ceiling should set one with its AI provider.
 
 ## Privacy
 
 The plugin stores, per attempt: the media (until deleted), the separate audio track on video attempts, the slide deck, the still frame sheet on video attempts, the transcript, the per criterion scores and feedback, and the model's observation about body language. All of it is covered by the privacy API: exported on a subject access request, deleted on an erasure request, and removed with the course or the activity. Deleting a learner's data purges the storage objects before the database rows, in that order, so a deleted row never leaves an orphaned object.
 
 Where the media leaves your site: to your chosen storage backend, to your chosen speech to text endpoint, and to your chosen AI provider. Nothing is sent to the plugin's authors.
+
+Rendered slide images are cached on the server, in Moodle's local cache directory, for up to 24 hours after a deck is first shown, so the recorder and the playback page don't render it again on every request. They're keyed by the PDF's content, not by learner, and removed by the hourly cleanup task or by purging all caches.
 
 ## Relationship to the SOLA plugin
 

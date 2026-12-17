@@ -30,7 +30,7 @@
 
     Context variables required for this template:
     * hasattempt - Whether there is an attempt to show.
-    * recid, heading, status, scoring, failed, inreview, reviewnote, hasscore, score,
+    * recid, heading, status, scoring, failed, toolong, inreview, reviewnote, hasscore, score,
       hasfeedback, feedback (as in mod_presenterai/attempts), canwatch, watcharia.
 
     Example context (json):
@@ -41,6 +41,7 @@
         "status": "Ready",
         "scoring": false,
         "failed": false,
+        "toolong": false,
         "inreview": false,
         "reviewnote": "",
         "hasscore": true,
@@ -78,6 +79,9 @@
         {{#failed}}
         <p class="small">{{#str}}card_failed_note, mod_presenterai{{/str}}</p>
         {{/failed}}
+        {{#toolong}}
+        <p class="small">{{#str}}card_toolong_note, mod_presenterai{{/str}}</p>
+        {{/toolong}}
         {{#hasscore}}
         <p class="mb-2"><span class="font-weight-bold fw-bold">{{#str}}card_overall, mod_presenterai{{/str}}</span> {{score}}</p>
         {{/hasscore}}
