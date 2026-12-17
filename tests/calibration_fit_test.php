@@ -98,8 +98,9 @@ final class calibration_fit_test extends \basic_testcase {
         $this->assertSame(1.0, $loo['before']);
         $this->assertSame(0.0, $loo['after']);
         $this->assertTrue(calibration_fit::offered($pairs, 5));
-        // Nine is under the criterion minimum.
-        $this->assertFalse(calibration_fit::offered(array_slice($pairs, 0, 9), 5));
+        // Seven is the criterion minimum; six is under it.
+        $this->assertTrue(calibration_fit::offered(array_slice($pairs, 0, 7), 5));
+        $this->assertFalse(calibration_fit::offered(array_slice($pairs, 0, 6), 5));
     }
 
     /**
