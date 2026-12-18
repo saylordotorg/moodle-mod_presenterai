@@ -352,6 +352,77 @@ final class visual_pipeline_test extends \advanced_testcase {
     }
 
     /**
+     * The calibration pass returns the same evidence but leaves the learner's recording, rate limit and
+     * usage alone: the raw note isn't stored, and the usage row is the rater's.
+     *
+     * @return void
+     */
+    public function test_calibration_evidence_has_no_side_effects_on_the_learner(): void {
+        global $DB;
+
+        $rater = $this->getDataGenerator()->create_user();
+        $client = $this->vision();
+        $rec = $this->recording();
+        // The learner's own limit is spent: it doesn't stop a calibration pass.
+        for ($i = 0; $i < rate_limiter::VISION_MAX; $i++) {
+            rate_limiter::hit('video_vision', (int) $this->learner->id, rate_limiter::VISION_MAX, rate_limiter::VISION_WINDOW);
+        }
+
+        $evidence = visual_pipeline::calibration_evidence($rec, $this->instance, $this->context, 'claude', (int) $rater->id);
+
+        $this->assertSame(['state' => 'ok', 'note' => self::NOTE, 'confidence' => 'high', 'unusable_frames' => 0], $evidence);
+        $this->assertCount(1, $client->calls);
+        $row = $DB->get_record('presenterai_recording', ['id' => $rec->id]);
+        $this->assertNull($row->visualevidence);
+        $this->assertSame(0, (int) $row->visualevidenceat);
+        $this->assertFalse(isset($rec->visualevidence) && $rec->visualevidence !== null);
+        $usage = $DB->get_records('presenterai_aiusage', ['recordingid' => $rec->id, 'action' => 'video_vision']);
+        $this->assertCount(1, $usage);
+        $this->assertSame((int) $rater->id, (int) reset($usage)->userid);
+
+        // The learner's path still stores the note, as before.
+        rate_limiter::set_test_now(time() + rate_limiter::VISION_WINDOW + 1);
+        try {
+            $this->vision();
+            visual_pipeline::evidence($rec, $this->instance, $this->context, 'claude');
+            $this->assertNotNull($DB->get_field('presenterai_recording', 'visualevidence', ['id' => $rec->id]));
+        } finally {
+            rate_limiter::set_test_now(null);
+        }
+    }
+
+    /**
+     * Over the rater's calvision limit the calibration pass throws RATE_LIMITED without calling the model,
+     * and any other trouble is unavailable, never a throw.
+     *
+     * @return void
+     */
+    public function test_calibration_evidence_rate_limit_throws_and_failures_are_unavailable(): void {
+        $rater = $this->getDataGenerator()->create_user();
+        $client = $this->vision();
+        $rec = $this->recording();
+        for ($i = 0; $i < rate_limiter::CALSCORE_MAX; $i++) {
+            rate_limiter::hit('calvision', (int) $rater->id, rate_limiter::CALSCORE_MAX, rate_limiter::CALSCORE_WINDOW);
+        }
+        try {
+            visual_pipeline::calibration_evidence($rec, $this->instance, $this->context, 'claude', (int) $rater->id);
+            $this->fail('A rate limited calibration pass must throw.');
+        } catch (ai_exception $e) {
+            $this->assertSame(ai_exception::RATE_LIMITED, $e->reason);
+            $this->assertGreaterThan(0, $e->retryafter);
+        }
+        $this->assertSame([], $client->calls);
+
+        $other = $this->getDataGenerator()->create_user();
+        route_resolver::set_test_client(route_resolver::PURPOSE_VISION, video_vision_test::fake_client([
+            new ai_exception('http_5xx', true),
+        ]));
+        $evidence = visual_pipeline::calibration_evidence($rec, $this->instance, $this->context, 'claude', (int) $other->id);
+        $this->assertSame(visual_pipeline::EVIDENCE_UNAVAILABLE, $evidence['state']);
+        $this->assertDebuggingCalled();
+    }
+
+    /**
      * The scoring block: nothing without evidence; the D23 rule either way; prompt 2 in the learner's language.
      *
      * @return void
