@@ -342,5 +342,16 @@ function xmldb_presenterai_upgrade($oldversion) {
         upgrade_mod_savepoint(true, 2026121600, 'presenterai');
     }
 
+    if ($oldversion < 2026121701) {
+        // 0.11.0: a calibration sample records the visual_key() its visual pass was tried under.
+        $table = new xmldb_table('presenterai_calsample');
+        $field = new xmldb_field('visualkey', XMLDB_TYPE_CHAR, '255', null, null, null, null, 'audiomodel');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+
+        upgrade_mod_savepoint(true, 2026121701, 'presenterai');
+    }
+
     return true;
 }
