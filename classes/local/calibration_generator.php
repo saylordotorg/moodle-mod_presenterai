@@ -292,7 +292,7 @@ final class calibration_generator {
     }
 
     /**
-     * The rubric's criteria for the prompt: each name with its top and bottom written level, by their own
+     * The rubric's spoken criteria for the prompt: each name with its top and bottom written level, by their own
      * scores, or its description.
      *
      * @param \stdClass $instance The presenterai row.
@@ -303,6 +303,10 @@ final class calibration_generator {
         $lines = [];
         $eligible = calibration::eligible(rubric_manager::resolve($instance, $ctx)['criteria'], $instance);
         foreach ($eligible as $criterion) {
+            if (!empty($criterion['visual'])) {
+                // A written sample has no video, so a criterion judged from video is never scored on it.
+                continue;
+            }
             $line = '- ' . self::cap((string) $criterion['name']);
             $levels = rubric_manager::normalise_levels($criterion['levels'] ?? null);
             if ($levels !== null) {

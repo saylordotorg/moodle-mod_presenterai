@@ -271,6 +271,53 @@ final class calibration_test extends \advanced_testcase {
     }
 
     /**
+     * A fixed eligible list and activity, for pinning rubric_hash() across releases.
+     *
+     * @return array [array $eligible, \stdClass $instance].
+     */
+    private static function pinned_fixture(): array {
+        $eligible = [
+            'introduction' => [
+                'name' => 'Introduction', 'max_score' => 5, 'description' => 'Opens  with a clear purpose.',
+                'levels' => [
+                    ['score' => 1, 'label' => 'Missing', 'description' => 'No opening.'],
+                    ['score' => 2, 'label' => 'Weak', 'description' => 'A vague opening.'],
+                    ['score' => 3, 'label' => 'Fair', 'description' => 'States the topic.'],
+                    ['score' => 4, 'label' => 'Good', 'description' => 'States the topic and purpose.'],
+                    ['score' => 5, 'label' => 'Strong', 'description' => 'A hook, the topic and the purpose.'],
+                ],
+            ],
+            'pronunciation' => ['name' => 'Pronunciation', 'max_score' => 4, 'description' => 'Clear sounds.', 'audio' => true],
+        ];
+        $instance = (object) [
+            'id' => 1, 'scoringguidance' => 'Be strict.', 'speakinglevel' => 'general', 'ptype' => 'persuasive',
+            'minseconds' => 60, 'maxseconds' => 300, 'sources' => "Source A\nSource B", 'minsources' => 1,
+        ];
+        return [$eligible, $instance];
+    }
+
+    /**
+     * rubric_hash() returns what 0.10.1 returned for the same rubric, so an upgrade keeps every
+     * calibration applying, and a visual criterion in the list changes nothing.
+     *
+     * @return void
+     */
+    public function test_hash_is_pinned_to_the_0_10_1_value_and_ignores_visual_criteria(): void {
+        [$eligible, $instance] = self::pinned_fixture();
+        // Computed on main at b27896e (0.10.1) before visual criteria could be eligible.
+        $pinned = '8b8d1db557a0087a8eb1ae4891a487072e75168b';
+        $this->assertSame($pinned, calibration::rubric_hash($eligible, $instance));
+
+        $withvisual = $eligible + [
+            'gesture and eye contact' => [
+                'name' => 'Gesture and Eye Contact', 'max_score' => 5, 'description' => 'Looks up.', 'visual' => true,
+                'levels' => self::levels(),
+            ],
+        ];
+        $this->assertSame($pinned, calibration::rubric_hash($withvisual, $instance));
+    }
+
+    /**
      * Flagging or unflagging "judged from audio" after applying stops the calibration.
      *
      * @return void
@@ -711,7 +758,10 @@ final class calibration_test extends \advanced_testcase {
      */
     public function test_state_without_a_row(): void {
         $state = calibration::state($this->instance, $this->ctx);
-        $this->assertSame(['row' => null, 'applies' => false, 'reason' => '', 'audiostopped' => false], $state);
+        $this->assertSame(
+            ['row' => null, 'applies' => false, 'reason' => '', 'audiostopped' => false, 'visualstopped' => false],
+            $state
+        );
         $this->assertNull(calibration::active((int) $this->instance->id));
     }
 
@@ -754,5 +804,158 @@ final class calibration_test extends \advanced_testcase {
         $this->assertSame(['introduction', 'pronunciation'], array_keys(
             calibration::eligible($this->resolved(), $this->instance)
         ));
+    }
+
+    /**
+     * Turn on still frames and counting the visual criteria, and install a vision model double.
+     *
+     * @param string $model The vision model the double reports.
+     * @return void
+     */
+    private function use_video(string $model = 'vision-one'): void {
+        global $DB;
+        foreach (['videovision' => 1, 'visualscored' => 1, 'mode' => 'video'] as $field => $value) {
+            $DB->set_field('presenterai', $field, $value, ['id' => $this->instance->id]);
+            $this->instance->$field = $value;
+        }
+        route_resolver::set_test_client(route_resolver::PURPOSE_VISION, self::client('openai', $model));
+    }
+
+    /**
+     * A visual criterion is eligible only while the activity counts it and takes frames, in rubric order.
+     *
+     * @return void
+     */
+    public function test_eligible_takes_a_visual_criterion_when_counted_and_frames_are_taken(): void {
+        $this->use_mixed_rubric();
+        $this->use_video();
+        $this->assertSame(['introduction', 'pronunciation', 'citing', 'gestures'], array_keys(
+            calibration::eligible($this->resolved(), $this->instance)
+        ));
+
+        $notcounted = clone $this->instance;
+        $notcounted->visualscored = 0;
+        $this->assertArrayNotHasKey('gestures', calibration::eligible($this->resolved(), $notcounted));
+
+        $noframes = clone $this->instance;
+        $noframes->videovision = 0;
+        $this->assertArrayNotHasKey('gestures', calibration::eligible($this->resolved(), $noframes));
+
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, self::client('core', 'core_ai'));
+        $this->assertArrayNotHasKey('gestures', calibration::eligible($this->resolved(), $this->instance));
+    }
+
+    /**
+     * visual_hash() follows the visual criteria's description, levels and maximum, not a spoken one's.
+     *
+     * @return void
+     */
+    public function test_visual_hash_follows_only_the_visual_criteria(): void {
+        $instance = (object) ['id' => 1];
+        $visual = ['name' => 'Gestures', 'max_score' => 5, 'description' => 'Looks up.', 'visual' => true,
+            'levels' => self::levels()];
+        $spoken = ['name' => 'Introduction', 'max_score' => 5, 'description' => 'Opens.'];
+        $base = calibration::visual_hash(['introduction' => $spoken, 'gestures' => $visual], $instance);
+        $this->assertSame(40, strlen($base));
+        $this->assertSame('', calibration::visual_hash(['introduction' => $spoken], $instance));
+
+        $respoken = ['description' => 'Opens with a story.', 'max_score' => 4] + $spoken;
+        $this->assertSame($base, calibration::visual_hash(['introduction' => $respoken, 'gestures' => $visual], $instance));
+
+        $levels = self::levels();
+        $changes = [
+            'description' => ['description' => 'Uses the hands.'],
+            'levels' => ['levels' => array_replace($levels, [0 => ['label' => 'Frozen'] + $levels[0]])],
+            'max' => ['max_score' => 4],
+        ];
+        foreach ($changes as $what => $change) {
+            $this->assertNotSame(
+                $base,
+                calibration::visual_hash(['introduction' => $spoken, 'gestures' => $change + $visual], $instance),
+                $what
+            );
+        }
+    }
+
+    /**
+     * A visual criterion's table applies while the vision model and the visual criteria are the ones
+     * recorded on save; otherwise only it stops, and the spoken tables keep applying.
+     *
+     * @return void
+     */
+    public function test_visual_table_applies_only_while_the_visual_key_matches(): void {
+        global $DB;
+        $this->use_mixed_rubric();
+        $this->use_video();
+        $id = calibration::save($this->instance, $this->ctx, ['gestures' => [5 => 4], 'introduction' => [5 => 4]], [], 2);
+        $key = calibration::visual_key(calibration::eligible($this->resolved(), $this->instance), $this->instance);
+        $this->assertStringStartsWith('openai:vision-one:', $key);
+        $stats = json_decode((string) calibration::active((int) $this->instance->id)->stats, true);
+        $this->assertSame($key, $stats[calibration::STATS_VISUAL]);
+
+        $visual = self::entry('Gestures', 5, ['visual' => true]);
+        $spoken = self::entry('Introduction', 5);
+        $out = calibration::apply_to_criteria([$visual, $spoken], $this->instance, $this->ctx);
+        $this->assertSame(4, $out[0]['score']);
+        $this->assertSame(5, $out[0]['ai_score']);
+        $this->assertSame($id, $out[0]['calibrationid']);
+        $this->assertFalse(calibration::state($this->instance, $this->ctx)['visualstopped']);
+
+        // An unassessed visual entry (no usable evidence) is never adjusted.
+        $unassessed = self::entry('Gestures', 5, ['visual' => true, 'assessed' => false]);
+        $this->assertSame([$unassessed], calibration::apply_to_criteria([$unassessed], $this->instance, $this->ctx));
+
+        // Another vision model.
+        $this->use_video('vision-two');
+        $out = calibration::apply_to_criteria([$visual, $spoken], $this->instance, $this->ctx);
+        $this->assertSame($visual, $out[0]);
+        $this->assertSame(4, $out[1]['score']);
+        $state = calibration::state($this->instance, $this->ctx);
+        $this->assertTrue($state['applies']);
+        $this->assertTrue($state['visualstopped']);
+        $this->assertFalse($state['audiostopped']);
+
+        // No vision model at all.
+        route_resolver::set_test_client(route_resolver::PURPOSE_VISION, null);
+        $out = calibration::apply_to_criteria([$visual, $spoken], $this->instance, $this->ctx);
+        $this->assertSame($visual, $out[0]);
+        $this->assertSame(4, $out[1]['score']);
+
+        // The visual criterion changed: the spoken hash is the same, so only the visual table stops.
+        $this->use_video();
+        $this->use_rubric([
+            ['name' => 'Introduction', 'description' => 'd', 'max_score' => 5],
+            ['name' => 'Pronunciation', 'description' => 'd', 'max_score' => 5, 'audio' => true],
+            ['name' => 'Citing', 'description' => 'd', 'max_score' => 5, 'sources' => true, 'levels' => self::levels()],
+            ['name' => 'Gestures', 'description' => 'Uses the hands.', 'max_score' => 5, 'visual' => true],
+        ]);
+        $out = calibration::apply_to_criteria([$visual, $spoken], $this->instance, $this->ctx);
+        $this->assertSame($visual, $out[0]);
+        $this->assertSame(4, $out[1]['score']);
+        $this->assertTrue(calibration::state($this->instance, $this->ctx)['visualstopped']);
+
+        // A calibration with no STATS_VISUAL (saved before 0.11.0) never adjusts a visual criterion.
+        $this->use_mixed_rubric();
+        $this->assertSame(4, calibration::apply_to_criteria([$visual], $this->instance, $this->ctx)[0]['score']);
+        $DB->set_field('presenterai_calibration', 'stats', '{}', ['id' => $id]);
+        $out = calibration::apply_to_criteria([$visual, $spoken], $this->instance, $this->ctx);
+        $this->assertSame($visual, $out[0]);
+        $this->assertSame(4, $out[1]['score']);
+    }
+
+    /**
+     * Adding a counted visual criterion to an activity leaves rubric_hash() as it was, so a calibration
+     * applied before keeps applying to the spoken criteria.
+     *
+     * @return void
+     */
+    public function test_turning_on_visual_scoring_keeps_an_existing_calibration(): void {
+        $this->use_mixed_rubric();
+        calibration::save($this->instance, $this->ctx, ['introduction' => [5 => 4]], [], 2);
+        $this->use_video();
+        $state = calibration::state($this->instance, $this->ctx);
+        $this->assertTrue($state['applies']);
+        $this->assertSame('', $state['reason']);
+        $this->assertFalse($state['visualstopped'], 'It has no visual table to stop.');
     }
 }

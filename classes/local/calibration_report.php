@@ -46,8 +46,10 @@ final class calibration_report {
      *     another rubric hash or none (calibration_samples::is_current(); left out). 'pending' counts
      *     usable samples still being written or scored. 'criteria' has one entry per eligible criterion in
      *     rubric order: key, name, max, n (pairs), gap, exact, raterlevels, fewtop, raterspread, table,
-     *     before, after, offered, mixed, audio. 'raterspread' is taken over the samples that made a pair,
-     *     so it matches 'n'. 'offered' needs calibration to be available, calibration_fit::offered(), and
+     *     before, after, offered, mixed, audio, visual. A visual criterion's pair counts only on a real
+     *     attempt scored under the visual key now (calibration::visual_key()). 'raterspread' is taken over
+     *     the samples that made a pair, so it matches 'n'. 'offered' needs calibration to be available,
+     *     calibration_fit::offered(), and
      *     the rounded 'after' to be lower than the rounded 'before', so the page can't show equal errors
      *     beside an offered table. 'mixed' lists an AI level when at least two rater levels each have two
      *     or more samples there; its 'levels' shows every rater level seen at that AI level.
@@ -58,6 +60,7 @@ final class calibration_report {
         $model = calibration::current_model();
         $hash = calibration::rubric_hash($eligible, $instance);
         $audio = calibration::audio_model_key(calibration::current_audio_model());
+        $visual = calibration::visual_key($eligible, $instance);
 
         $samples = [];
         $staleids = [];
@@ -72,7 +75,7 @@ final class calibration_report {
             if ($sample->aistatus !== calibration_samples::STATUS_SCORED) {
                 continue;
             }
-            if (!calibration_samples::is_current($sample, $model, $hash, $audio)) {
+            if (!calibration_samples::is_current($sample, $model, $hash, $audio, $visual)) {
                 $staleids[] = (int) $sample->id;
                 continue;
             }
@@ -81,6 +84,7 @@ final class calibration_report {
                 $samples[(int) $sample->id] = [
                     'kind' => (string) $sample->kind,
                     'audiomodel' => (string) ($sample->audiomodel ?? ''),
+                    'visualkey' => (string) ($sample->visualkey ?? ''),
                     'entries' => $entries,
                 ];
             }
@@ -92,7 +96,7 @@ final class calibration_report {
 
         $criteria = [];
         foreach ($eligible as $key => $criterion) {
-            $criteria[] = self::criterion((string) $key, $criterion, $samples, $marks, $available, $audio);
+            $criteria[] = self::criterion((string) $key, $criterion, $samples, $marks, $available, $audio, $visual);
         }
         return [
             'available' => $available,
@@ -147,11 +151,12 @@ final class calibration_report {
      *
      * @param string $key The normalised name.
      * @param array $criterion The resolved criterion.
-     * @param array[] $samples sample id => ['kind' => string, 'audiomodel' => string, 'entries' => AI entries
-     *     by normalised name].
+     * @param array[] $samples sample id => ['kind' => string, 'audiomodel' => string, 'visualkey' => string,
+     *     'entries' => AI entries by normalised name].
      * @param array $marks sample id => mark rows.
      * @param bool $available Whether calibration can be used at all.
      * @param string $audiomodel calibration::audio_model_key() of the audio model now.
+     * @param string $visualkey calibration::visual_key() now.
      * @return array The criterion's entry, as build() documents.
      */
     private static function criterion(
@@ -160,10 +165,21 @@ final class calibration_report {
         array $samples,
         array $marks,
         bool $available,
-        string $audiomodel
+        string $audiomodel,
+        string $visualkey
     ): array {
         $max = max(1, (int) ($criterion['max_score'] ?? 0));
         $audio = !empty($criterion['audio']);
+        $visual = !empty($criterion['visual']);
+        if ($visual) {
+            // Only real attempts whose visual pass ran under the key now.
+            $samples = array_filter(
+                $samples,
+                fn(array $sample): bool => $visualkey !== ''
+                    && $sample['kind'] === calibration_samples::KIND_ATTEMPT
+                    && $sample['visualkey'] === $visualkey
+            );
+        }
         [$pairs, $spread] = self::collect($key, $max, $audio ? $audiomodel : null, $samples, $marks);
 
         $gap = 0.0;
@@ -195,6 +211,7 @@ final class calibration_report {
             'offered' => $available && $after < $before && calibration_fit::offered($pairs, $max),
             'mixed' => self::mixed($pairs),
             'audio' => $audio,
+            'visual' => $visual,
         ];
     }
 
@@ -205,8 +222,8 @@ final class calibration_report {
      * @param int $max The criterion's top level.
      * @param string|null $audio For a criterion judged from audio, calibration::audio_model_key() of the audio
      *     model now: a pair counts only when the audio scored it and that model is the one now. Null otherwise.
-     * @param array[] $samples sample id => ['kind' => string, 'audiomodel' => string, 'entries' => AI entries
-     *     by normalised name].
+     * @param array[] $samples sample id => ['kind' => string, 'audiomodel' => string, 'visualkey' => string,
+     *     'entries' => AI entries by normalised name].
      * @param array $marks sample id => mark rows.
      * @return array [list of ['ai' => int, 'human' => float], list of per-sample mean pairwise differences].
      */

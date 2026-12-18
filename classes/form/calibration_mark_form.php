@@ -26,7 +26,8 @@ use mod_presenterai\local\rubric_manager;
  * The rater's marks for one calibration sample: a level per criterion and an optional comment.
  *
  * Custom data: 'cmid', 'sample' (the sample row) and 'criteria'. The criteria are the calibratable
- * ones, resolved on the server, with their levels where the rubric has them, and they are
+ * ones for this sample (a criterion judged from video only on a sample with still frames, labelled
+ * "from video"), resolved on the server, with their levels where the rubric has them, and they are
  * the only source of names and maxima: get_levels() maps each select back by its position in that
  * list, never by a name from the POST. "Not scored" leaves a criterion out, so that sample doesn't
  * count for it. Nothing about the AI's scores is in this form.
@@ -63,7 +64,11 @@ class calibration_mark_form extends \moodleform {
                     ? get_string('calibration_levellabel', 'mod_presenterai', (object) ['level' => $n, 'label' => s($labels[$n])])
                     : (string) $n;
             }
-            $mform->addElement('select', 'level_' . $i, format_string((string) $criterion['name']), $options);
+            $label = format_string((string) $criterion['name']);
+            if (!empty($criterion['visual'])) {
+                $label = get_string('calibration_fromvideo', 'mod_presenterai', $label);
+            }
+            $mform->addElement('select', 'level_' . $i, $label, $options);
             $mform->setType('level_' . $i, PARAM_RAW_TRIMMED);
             $mform->setDefault('level_' . $i, '');
             if (trim((string) ($criterion['description'] ?? '')) !== '') {

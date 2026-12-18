@@ -907,7 +907,8 @@ final class calibrate_page_test extends \advanced_testcase {
         $this->assertSame(['introduction'], array_keys($row->tables));
         $this->assertSame(4, $row->tables['introduction'][5]);
         $stats = json_decode($row->stats, true);
-        $this->assertSame(['introduction', calibration::STATS_AUDIO], array_keys($stats));
+        $this->assertSame(['introduction', calibration::STATS_AUDIO, calibration::STATS_VISUAL], array_keys($stats));
+        $this->assertSame('', $stats[calibration::STATS_VISUAL], 'No visual criterion is eligible.');
         $this->assertSame(['route' => '', 'model' => ''], $stats[calibration::STATS_AUDIO]);
         $this->assertSame(12, $stats['introduction']['n']);
         $this->assertEqualsWithDelta(1.0, $stats['introduction']['before'], 0.001);
@@ -1363,5 +1364,96 @@ final class calibrate_page_test extends \advanced_testcase {
         $this->assertStringNotContainsString('<script>alert(1)</script>', $html);
         $this->assertStringContainsString('&lt;script&gt;alert(1)&lt;/script&gt;<br />', $html);
         $this->assertStringContainsString('data-region="player"', $html);
+    }
+
+    /**
+     * A rubric with a visual criterion that the activity counts, frames taken, and a vision model double.
+     *
+     * @param string $model The vision model the double reports.
+     * @return void
+     */
+    private function use_video(string $model = 'vision-one'): void {
+        global $DB;
+        $this->use_rubric([
+            ['name' => 'Introduction', 'description' => 'd', 'max_score' => 5],
+            ['name' => 'Delivery', 'description' => 'd', 'max_score' => 5],
+            ['name' => 'Gestures', 'description' => 'd', 'max_score' => 5, 'visual' => true],
+        ]);
+        foreach (['videovision' => 1, 'visualscored' => 1, 'mode' => 'video'] as $field => $value) {
+            $DB->set_field('presenterai', $field, $value, ['id' => $this->instance->id]);
+            $this->instance->$field = $value;
+        }
+        route_resolver::set_test_client(route_resolver::PURPOSE_VISION, self::client('openai', $model));
+    }
+
+    /**
+     * The mark screen offers a visual criterion, labelled "from video" with a note, only on a sample with
+     * still frames; the form for a sample without frames has no visual select, and neither screen shows
+     * the AI's levels.
+     *
+     * @return void
+     */
+    public function test_mark_screen_offers_a_visual_criterion_only_on_a_sample_with_frames(): void {
+        global $PAGE;
+        $this->use_video();
+        $output = $PAGE->get_renderer('core');
+        $rec = $this->attempt(['frameskey' => 'sheet.jpg']);
+        $video = $this->sample(5, 2, ['kind' => calibration_samples::KIND_ATTEMPT, 'recordingid' => $rec->id,
+            'transcript' => null]);
+        $generated = $this->sample(5, 2);
+        $page = new calibrate_page($this->instance, $this->cm, $this->ctx, (int) $this->teacher->id);
+        $note = get_string('calibration_mark_videonote', 'mod_presenterai');
+        $label = get_string('calibration_fromvideo', 'mod_presenterai', 'Gestures');
+
+        $sample = calibrate_page::markable_sample($this->instance, $this->ctx, (int) $this->teacher->id, $video);
+        $criteria = $page->criteria($sample);
+        $this->assertSame(['Introduction', 'Delivery', 'Gestures'], array_column($criteria, 'name'));
+        $form = new calibration_mark_form(null, ['cmid' => $this->cm->id, 'sample' => $sample, 'criteria' => $criteria]);
+        $mark = $page->mark_context($sample, $form->render());
+        $this->assertTrue($mark['fromvideo']);
+        $html = $output->render_from_template('mod_presenterai/calibrate_mark', $mark);
+        $this->assertStringContainsString($note, $html);
+        $this->assertStringContainsString($label, $html);
+        $this->assertStringNotContainsString('AIFEEDBACKMARKER', $html);
+
+        $sample = calibrate_page::markable_sample($this->instance, $this->ctx, (int) $this->teacher->id, $generated);
+        $criteria = $page->criteria($sample);
+        $this->assertSame(['Introduction', 'Delivery'], array_column($criteria, 'name'));
+        $form = new calibration_mark_form(null, ['cmid' => $this->cm->id, 'sample' => $sample, 'criteria' => $criteria]);
+        $mark = $page->mark_context($sample, $form->render());
+        $this->assertFalse($mark['fromvideo']);
+        $html = $output->render_from_template('mod_presenterai/calibrate_mark', $mark);
+        $this->assertStringNotContainsString($note, $html);
+        $this->assertStringNotContainsString('Gestures', $html);
+    }
+
+    /**
+     * The comparison labels a visual criterion "judged from video", and the status box warns when its
+     * table stopped applying because the vision model changed.
+     *
+     * @return void
+     */
+    public function test_comparison_labels_a_visual_criterion_and_status_warns_when_it_stops(): void {
+        global $PAGE;
+        $this->use_video();
+        calibration::save($this->instance, $this->ctx, ['gestures' => [5 => 4], 'introduction' => [5 => 4]], [], 2);
+        $warning = get_string('calibration_warn_visual', 'mod_presenterai');
+
+        $page = new calibrate_page($this->instance, $this->cm, $this->ctx, (int) $this->teacher->id, 0, '', true);
+        $context = $page->export_for_template($PAGE->get_renderer('core'));
+        $rows = array_column($context['comparison']['criteria'], 'warnings', 'name');
+        $this->assertContains($warning, $rows['Gestures']);
+        $this->assertNotContains($warning, $rows['Introduction']);
+        $this->assertFalse($context['status']['visualstopped']);
+        $this->assertSame('', $context['status']['visualtext']);
+
+        $this->use_video('vision-two');
+        $context = $this->export();
+        $this->assertTrue($context['status']['applies']);
+        $this->assertTrue($context['status']['visualstopped']);
+        $text = get_string('calibration_reason_visual', 'mod_presenterai');
+        $this->assertSame($text, $context['status']['visualtext']);
+        $html = $PAGE->get_renderer('core')->render_from_template('mod_presenterai/calibrate', $context);
+        $this->assertStringContainsString(s($text), $html);
     }
 }

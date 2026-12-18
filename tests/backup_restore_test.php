@@ -912,6 +912,7 @@ final class backup_restore_test extends \advanced_testcase {
                 'aimodel' => 'a-model',
                 'rubrichash' => sha1('the rubric it was scored under'),
                 'audiomodel' => $kind === 'attempt' ? 'gemini:audio-one' : null,
+                'visualkey' => $kind === 'attempt' ? 'openai:vision-one:' . sha1('the visual criteria') : null,
                 'createdby' => $teacher->id,
                 'timecreated' => time(),
             ]);
@@ -1131,6 +1132,7 @@ final class backup_restore_test extends \advanced_testcase {
         $this->assertNotSame((int) $fsrec->id, (int) $attempt->recordingid);
         $this->assertSame((int) $teacher->id, (int) $attempt->createdby);
         $this->assertSame('gemini:audio-one', $attempt->audiomodel);
+        $this->assertSame('openai:vision-one:' . sha1('the visual criteria'), $attempt->visualkey);
 
         $this->assertSame(2, $DB->count_records_select(
             'presenterai_calmark',
@@ -1159,7 +1161,7 @@ final class backup_restore_test extends \advanced_testcase {
 
     /**
      * A backup whose calibration rows lack the route and model elements still restores, with '' in those
-     * NOT NULL columns, which have no default, and null for a missing audiomodel.
+     * NOT NULL columns, which have no default, and null for a missing audiomodel or visualkey.
      *
      * @return void
      */
@@ -1174,7 +1176,7 @@ final class backup_restore_test extends \advanced_testcase {
         $edit = function (string $path) use (&$stripped): void {
             foreach (glob($path . '/activities/presenterai_*/presenterai.xml') as $file) {
                 $xml = preg_replace(
-                    '~\s*<(airoute|aimodel|audiomodel|route|model)>[^<]*</\1>~',
+                    '~\s*<(airoute|aimodel|audiomodel|visualkey|route|model)>[^<]*</\1>~',
                     '',
                     file_get_contents($file),
                     -1,
@@ -1198,6 +1200,7 @@ final class backup_restore_test extends \advanced_testcase {
             $this->assertSame('', $sample->airoute);
             $this->assertSame('', $sample->aimodel);
             $this->assertNull($sample->audiomodel);
+            $this->assertNull($sample->visualkey);
         }
     }
 }

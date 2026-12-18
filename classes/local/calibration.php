@@ -17,6 +17,7 @@
 namespace mod_presenterai\local;
 
 use mod_presenterai\local\ai\route_resolver;
+use mod_presenterai\local\vision\visual_pipeline;
 
 /**
  * An activity's active calibration, and how the scorer applies it.
@@ -28,8 +29,9 @@ use mod_presenterai\local\ai\route_resolver;
  * a changed scoring setting of the activity (rubric_hash()), or a different
  * route or model switches it off until someone calibrates again. A criterion
  * judged from audio is also tied to the audio scoring model recorded when it
- * was applied. Rows are never deleted, so a score that was adjusted can still
- * say when.
+ * was applied, and a criterion judged from video to the vision model and the
+ * visual criteria recorded then (visual_key()). Rows are never deleted, so a
+ * score that was adjusted can still say when.
  *
  * @package    mod_presenterai
  * @copyright  2026 Saylor Academy
@@ -51,22 +53,33 @@ final class calibration {
     /** @var string The reserved key in a calibration's stats that records the audio scoring route and model. */
     public const STATS_AUDIO = '_audio';
 
+    /** @var string The reserved key in a calibration's stats that records visual_key() when it was applied. */
+    public const STATS_VISUAL = '_visual';
+
     /**
-     * The criteria that can be calibrated: spoken, and scored by the model.
+     * The criteria that can be calibrated: scored by the model, and either spoken or judged from video
+     * on an activity that counts the visual criteria and takes still frames.
      *
      * @param array[] $criteria The resolved rubric criteria.
      * @param \stdClass $instance The presenterai row.
-     * @return array[] normalised name => resolved criterion.
+     * @return array[] normalised name => resolved criterion, in rubric order.
      */
     public static function eligible(array $criteria, \stdClass $instance): array {
         $sourcelist = sources::parse($instance->sources ?? null);
+        $visualok = null;
         $out = [];
         foreach ($criteria as $criterion) {
             if (!is_array($criterion) || !isset($criterion['name'])) {
                 continue;
             }
-            if (!empty($criterion['visual']) || source_scoring::applies($criterion, $sourcelist)) {
+            if (source_scoring::applies($criterion, $sourcelist)) {
                 continue;
+            }
+            if (!empty($criterion['visual'])) {
+                $visualok ??= rubric_manager::counts(true, $instance) && visual_pipeline::takes_frames($instance);
+                if (!$visualok) {
+                    continue;
+                }
             }
             $out[rubric_manager::normalise_name((string) $criterion['name'])] = $criterion;
         }
@@ -82,7 +95,10 @@ final class calibration {
      * guidance, speaking level, presentation type, the time limits and the assigned sources with how
      * many must be cited. Criteria order is ignored, and so is any difference in whitespace alone.
      * Inputs that vary per attempt (topic, transcript, length, slides, visual evidence, previous score)
-     * are left out, and so are the criteria a calibration never touches (visual and code-scored).
+     * are left out, and so are code-scored criteria. Criteria judged from video are skipped too, even
+     * when $eligible holds them: they have their own fingerprint (visual_hash()), so the value for an
+     * activity's spoken criteria is the one 0.10.1 returned, and editing a visual criterion stops only
+     * the visual tables.
      *
      * @param array $eligible As eligible() returns them.
      * @param \stdClass $instance The presenterai row.
@@ -91,16 +107,10 @@ final class calibration {
     public static function rubric_hash(array $eligible, \stdClass $instance): string {
         $criteria = [];
         foreach ($eligible as $name => $criterion) {
-            $levels = [];
-            foreach (rubric_manager::normalise_levels($criterion['levels'] ?? null) ?? [] as $level) {
-                $levels[] = [(int) $level['score'], self::squash($level['label']), self::squash($level['description'])];
+            if (!empty($criterion['visual'])) {
+                continue;
             }
-            $criteria[self::squash((string) $name)] = [
-                'max' => max(1, (int) ($criterion['max_score'] ?? 0)),
-                'description' => self::squash((string) ($criterion['description'] ?? '')),
-                'levels' => $levels,
-                'audio' => !empty($criterion['audio']),
-            ];
+            $criteria[self::squash((string) $name)] = self::hash_entry($criterion);
         }
         ksort($criteria, SORT_STRING);
         $settings = [
@@ -113,6 +123,64 @@ final class calibration {
             'minsources' => sources::required($instance),
         ];
         return sha1((string) json_encode(['criteria' => $criteria, 'settings' => $settings]));
+    }
+
+    /**
+     * A fingerprint of the criteria judged from video in $eligible, built as rubric_hash() builds each
+     * criterion's part: normalised name, maximum, description and written levels.
+     *
+     * @param array $eligible As eligible() returns them.
+     * @param \stdClass $instance The presenterai row. Its scoring settings are in rubric_hash() already.
+     * @return string A sha1 hash; '' when $eligible holds no visual criterion.
+     */
+    public static function visual_hash(array $eligible, \stdClass $instance): string {
+        $criteria = [];
+        foreach ($eligible as $name => $criterion) {
+            if (!empty($criterion['visual'])) {
+                $criteria[self::squash((string) $name)] = self::hash_entry($criterion);
+            }
+        }
+        if (empty($criteria)) {
+            return '';
+        }
+        ksort($criteria, SORT_STRING);
+        return sha1((string) json_encode(['visual' => $criteria]));
+    }
+
+    /**
+     * The vision route and model now, both '' when there is no vision client.
+     *
+     * @return string[] ['route' => string, 'model' => string].
+     */
+    public static function current_vision_model(): array {
+        $client = route_resolver::client_for(route_resolver::PURPOSE_VISION);
+        if ($client === null) {
+            return ['route' => '', 'model' => ''];
+        }
+        // Shortened as current_model() is, so a key always fits a sample's visualkey column.
+        return [
+            'route' => \core_text::substr((string) $client->route(), 0, 20),
+            'model' => \core_text::substr((string) $client->model(), 0, 100),
+        ];
+    }
+
+    /**
+     * What a score of a criterion judged from video depends on: "route:model:" and visual_hash().
+     *
+     * @param array $eligible As eligible() returns them.
+     * @param \stdClass $instance The presenterai row.
+     * @return string '' when $eligible holds no visual criterion or there is no vision model.
+     */
+    public static function visual_key(array $eligible, \stdClass $instance): string {
+        $hash = self::visual_hash($eligible, $instance);
+        if ($hash === '') {
+            return '';
+        }
+        $vision = self::current_vision_model();
+        if ($vision['model'] === '') {
+            return '';
+        }
+        return $vision['route'] . ':' . $vision['model'] . ':' . $hash;
     }
 
     /**
@@ -221,11 +289,14 @@ final class calibration {
      * @param \stdClass $instance The presenterai row.
      * @param \context $ctx The activity's context.
      * @return array ['row' => ?\stdClass, 'applies' => bool, 'reason' => '' | 'core' | 'rubric' | 'model',
-     *     'audiostopped' => bool]. 'core': scoring runs on Moodle core AI; 'rubric': rubric_hash() changed, so a
+     *     'audiostopped' => bool, 'visualstopped' => bool]. 'core': scoring runs on Moodle core AI; 'rubric':
+     *     rubric_hash() changed, so a
      *     calibratable criterion or one of the activity's scoring settings changed; 'model': the scoring route or
      *     model differs from the one measured. Checked in that order. 'audiostopped': the calibration applies,
      *     but its tables for criteria judged from audio don't, because the audio scoring model now isn't the
-     *     one recorded when it was applied (or none was).
+     *     one recorded when it was applied (or none was). 'visualstopped': the calibration applies, but its tables
+     *     for criteria judged from video don't, because visual_key() now isn't the one recorded when it was
+     *     applied (a visual criterion or the vision model changed, or none was recorded).
      */
     public static function state(\stdClass $instance, \context $ctx): array {
         return self::evaluate($instance, $ctx)['state'];
@@ -270,6 +341,12 @@ final class calibration {
             if (!empty($def['audio']) && (!$fromaudio || !$evaluated['audiomatch'])) {
                 continue;
             }
+            // A criterion judged from video is only in the prompt when the attempt had usable visual evidence,
+            // so an assessed entry came from it. Its table needs the vision model and the visual criteria it was
+            // measured on.
+            if (!empty($def['visual']) && !$evaluated['visualmatch']) {
+                continue;
+            }
             $criteria[$i]['ai_score'] = $score;
             $criteria[$i]['score'] = $to;
             $criteria[$i]['calibrated'] = true;
@@ -287,7 +364,7 @@ final class calibration {
      *     as itself. Names that aren't calibratable, and tables that then break the fit's rules
      *     (valid_table()), are dropped.
      * @param array $stats How the fit was measured, kept as JSON. The audio scoring route and model now are
-     *     added under STATS_AUDIO.
+     *     added under STATS_AUDIO, and visual_key() now under STATS_VISUAL.
      * @param int $userid Who applied it.
      * @return int The new row's id.
      * @throws \invalid_parameter_exception When nothing is left to save.
@@ -332,6 +409,7 @@ final class calibration {
 
         $model = self::current_model();
         $stats[self::STATS_AUDIO] = self::current_audio_model();
+        $stats[self::STATS_VISUAL] = self::visual_key($eligible, $instance);
         $transaction = $DB->start_delegated_transaction();
         $DB->set_field('presenterai_calibration', 'active', 0, ['presenteraiid' => (int) $instance->id, 'active' => 1]);
         $id = $DB->insert_record('presenterai_calibration', (object) [
@@ -394,16 +472,20 @@ final class calibration {
      *
      * @param \stdClass $instance The presenterai row.
      * @param \context $ctx The activity's context.
-     * @return array ['state' => as state() returns, 'eligible' => array[], 'tables' => array, 'audiomatch' => bool].
+     * @return array ['state' => as state() returns, 'eligible' => array[], 'tables' => array, 'audiomatch' => bool,
+     *     'visualmatch' => bool].
      */
     private static function evaluate(\stdClass $instance, \context $ctx): array {
         $row = self::active((int) $instance->id);
         if ($row === null) {
             return [
-                'state' => ['row' => null, 'applies' => false, 'reason' => '', 'audiostopped' => false],
+                'state' => [
+                    'row' => null, 'applies' => false, 'reason' => '', 'audiostopped' => false, 'visualstopped' => false,
+                ],
                 'eligible' => [],
                 'tables' => [],
                 'audiomatch' => false,
+                'visualmatch' => false,
             ];
         }
         $eligible = self::eligible(rubric_manager::resolve($instance, $ctx)['criteria'], $instance);
@@ -425,20 +507,48 @@ final class calibration {
             }
         }
         $audiomatch = self::audio_matches($row);
+        $visualmatch = self::visual_matches($row, $eligible, $instance);
         $applies = $reason === '' && !empty($tables);
         $audiostopped = false;
-        if ($applies && !$audiomatch) {
+        $visualstopped = false;
+        if ($applies) {
             foreach (array_keys($tables) as $key) {
-                $audiostopped = $audiostopped || !empty($eligible[$key]['audio']);
+                $audiostopped = $audiostopped || (!$audiomatch && !empty($eligible[$key]['audio']));
+                $visualstopped = $visualstopped || (!$visualmatch && !empty($eligible[$key]['visual']));
             }
         }
         // A mapping that can't be read doesn't apply, and isn't a rubric or model change: the reason stays ''.
         return [
-            'state' => ['row' => $row, 'applies' => $applies, 'reason' => $reason, 'audiostopped' => $audiostopped],
+            'state' => [
+                'row' => $row,
+                'applies' => $applies,
+                'reason' => $reason,
+                'audiostopped' => $audiostopped,
+                'visualstopped' => $visualstopped,
+            ],
             'eligible' => $eligible,
             'tables' => $tables,
             'audiomatch' => $audiomatch,
+            'visualmatch' => $visualmatch,
         ];
+    }
+
+    /**
+     * Whether visual_key() now is the one recorded when the calibration was applied.
+     *
+     * @param \stdClass $row A calibration row.
+     * @param array $eligible The eligible criteria now.
+     * @param \stdClass $instance The presenterai row.
+     * @return bool False when none was recorded (a calibration from before 0.11.0, or one applied with no
+     *     visual criterion or no vision model).
+     */
+    private static function visual_matches(\stdClass $row, array $eligible, \stdClass $instance): bool {
+        $stats = json_decode((string) ($row->stats ?? ''), true);
+        $recorded = is_array($stats) ? ($stats[self::STATS_VISUAL] ?? null) : null;
+        if (!is_string($recorded) || $recorded === '') {
+            return false;
+        }
+        return hash_equals($recorded, self::visual_key($eligible, $instance));
     }
 
     /**
@@ -488,6 +598,26 @@ final class calibration {
             $previous = $to;
         }
         return true;
+    }
+
+    /**
+     * One criterion's part of rubric_hash() and visual_hash(): maximum, description, written levels (score,
+     * label and text, as the prompt gets them) and the "judged from audio" flag.
+     *
+     * @param array $criterion A resolved criterion.
+     * @return array
+     */
+    private static function hash_entry(array $criterion): array {
+        $levels = [];
+        foreach (rubric_manager::normalise_levels($criterion['levels'] ?? null) ?? [] as $level) {
+            $levels[] = [(int) $level['score'], self::squash($level['label']), self::squash($level['description'])];
+        }
+        return [
+            'max' => max(1, (int) ($criterion['max_score'] ?? 0)),
+            'description' => self::squash((string) ($criterion['description'] ?? '')),
+            'levels' => $levels,
+            'audio' => !empty($criterion['audio']),
+        ];
     }
 
     /**

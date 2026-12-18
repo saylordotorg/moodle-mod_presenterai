@@ -289,6 +289,8 @@ class restore_presenterai_activity_structure_step extends restore_activity_struc
         $data->aimodel = (string) ($data->aimodel ?? '');
         // Older backups have no audiomodel: null, so an audio-scored sample shows as stale.
         $data->audiomodel = isset($data->audiomodel) && (string) $data->audiomodel !== '' ? (string) $data->audiomodel : null;
+        // Older backups have no visualkey: null, so a sample with frames shows as stale for its visual criteria.
+        $data->visualkey = isset($data->visualkey) && (string) $data->visualkey !== '' ? (string) $data->visualkey : null;
         if ((string) $data->kind === 'attempt') {
             $recordingid = !empty($data->recordingid) ? $this->get_mappingid('presenterai_recording', $data->recordingid) : 0;
             if (!$recordingid) {

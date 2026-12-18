@@ -29,6 +29,7 @@ use mod_presenterai\task\score_calibration_sample;
 defined('MOODLE_INTERNAL') || die();
 
 require_once(__DIR__ . '/scorer_test.php');
+require_once(__DIR__ . '/video_vision_test.php');
 
 /**
  * Calibration samples: adding them, marking them, and scoring them by the production path.
@@ -801,5 +802,305 @@ final class calibration_samples_test extends \advanced_testcase {
         $this->assertSame('failed', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $unwritten]));
         $this->assertSame('generating', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $writing]));
         $this->assertSame('scored', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $gone]));
+    }
+
+    /** @var string The note the vision double returns. */
+    private const VISION_NOTE = 'VISION-NOTE. The hands move with the points in four of six frames and the eyes meet the lens.';
+
+    /**
+     * A rubric with a spoken and a visual criterion on an activity that counts it and takes frames, with
+     * a vision double installed.
+     *
+     * @param array|null|false $reply The vision reply, null for usable evidence, or false for no vision client.
+     * @return \mod_presenterai\local\ai\client_interface|null The vision double.
+     */
+    private function use_video(array|null|false $reply = null): ?\mod_presenterai\local\ai\client_interface {
+        global $DB;
+        $this->use_rubric([
+            ['name' => 'Introduction', 'description' => 'd', 'max_score' => 5],
+            ['name' => 'Gestures', 'description' => 'Uses the hands.', 'max_score' => 5, 'visual' => true],
+        ]);
+        foreach (['videovision' => 1, 'visualscored' => 1, 'mode' => 'video'] as $field => $value) {
+            $DB->set_field('presenterai', $field, $value, ['id' => $this->instance->id]);
+            $this->instance->$field = $value;
+        }
+        if ($reply === false) {
+            route_resolver::set_test_client(route_resolver::PURPOSE_VISION, null);
+            return null;
+        }
+        $client = video_vision_test::fake_client([json_encode($reply ?? [
+            'note' => self::VISION_NOTE, 'unusable_frames' => 0, 'confidence' => 'high',
+        ])]);
+        route_resolver::set_test_client(route_resolver::PURPOSE_VISION, $client);
+        return $client;
+    }
+
+    /**
+     * An attempt with a frame sheet stored behind it.
+     *
+     * @param array $fields Overrides.
+     * @return \stdClass The recording row.
+     */
+    private function video_attempt(array $fields = []): \stdClass {
+        $key = random_string(16) . '.jpg';
+        $rec = $this->attempt($fields + ['storagekey' => random_string(16) . '.webm', 'frameskey' => $key]);
+        get_file_storage()->create_file_from_string([
+            'contextid' => $this->ctx->id, 'component' => 'mod_presenterai', 'filearea' => 'frames',
+            'itemid' => $rec->id, 'filepath' => '/', 'filename' => $key,
+        ], video_vision_test::bright_sheet());
+        return $rec;
+    }
+
+    /**
+     * A scoring double answering both criteria.
+     *
+     * @return \mod_presenterai\local\ai\client_interface
+     */
+    private function two_criteria_client(): \mod_presenterai\local\ai\client_interface {
+        $client = scorer_test::fake_client([scorer_test::answer(['Introduction' => [4, true], 'Gestures' => [3, true]])]);
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
+        return $client;
+    }
+
+    /**
+     * The names in a sample's stored AI scores.
+     *
+     * @param int $id The sample.
+     * @return string[]
+     */
+    private function scored_names(int $id): array {
+        global $DB;
+        $stored = json_decode((string) $DB->get_field('presenterai_calsample', 'aiscores', ['id' => $id]), true);
+        return array_map(static fn($entry) => $entry['name'], $stored);
+    }
+
+    /**
+     * A video sample gets its visual criterion scored from the still frames, as an attempt is, and records
+     * the visual key; the learner's recording, rate limit and usage are untouched.
+     *
+     * @return void
+     */
+    public function test_video_sample_scores_the_visual_criterion_without_touching_the_learner(): void {
+        global $DB;
+        $vision = $this->use_video();
+        $client = $this->two_criteria_client();
+        $rec = $this->video_attempt();
+        $id = calibration_samples::add_attempt($this->instance, (int) $rec->id, (int) $this->teacher->id);
+
+        calibration_samples::score($id);
+
+        $this->assertSame('scored', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $id]));
+        $this->assertSame(['Introduction', 'Gestures'], $this->scored_names($id));
+        $eligible = calibration::eligible(rubric_manager::resolve($this->instance, $this->ctx)['criteria'], $this->instance);
+        $key = calibration::visual_key($eligible, $this->instance);
+        $this->assertNotSame('', $key);
+        $this->assertSame($key, $DB->get_field('presenterai_calsample', 'visualkey', ['id' => $id]));
+        $this->assertSame(
+            calibration::rubric_hash($eligible, $this->instance),
+            $DB->get_field('presenterai_calsample', 'rubrichash', ['id' => $id])
+        );
+        $this->assertCount(1, $vision->calls);
+        $this->assertStringContainsString('VISION-NOTE', $client->calls[0][0] . $client->calls[0][1]);
+        $this->assertStringContainsString('Gestures', $client->calls[0][0] . $client->calls[0][1]);
+
+        $row = $DB->get_record('presenterai_recording', ['id' => $rec->id]);
+        $this->assertNull($row->visualevidence);
+        $this->assertSame(0, (int) $row->visualevidenceat);
+        $this->assertSame(0, $DB->count_records('presenterai_score'));
+        $usage = $DB->get_records('presenterai_aiusage', null, 'id');
+        $this->assertEqualsCanonicalizing(['video_vision', 'score'], array_column($usage, 'action'));
+        foreach ($usage as $row) {
+            $this->assertSame((int) $this->teacher->id, (int) $row->userid, $row->action);
+        }
+    }
+
+    /**
+     * A generated sample, and attempts without frames, opted out or recorded as audio, are scored as before:
+     * no visual criterion, no vision call, and no visual key.
+     *
+     * @return void
+     */
+    public function test_samples_without_frames_are_scored_as_before(): void {
+        global $DB;
+        $vision = $this->use_video();
+        $samples = [
+            'generated' => $this->generated_sample(),
+            'no sheet' => calibration_samples::add_attempt(
+                $this->instance,
+                (int) $this->attempt()->id,
+                (int) $this->teacher->id
+            ),
+            'opted out' => calibration_samples::add_attempt(
+                $this->instance,
+                (int) $this->video_attempt(['visualoptout' => 1])->id,
+                (int) $this->teacher->id
+            ),
+            'audio' => calibration_samples::add_attempt(
+                $this->instance,
+                (int) $this->video_attempt(['mode' => 'audio'])->id,
+                (int) $this->teacher->id
+            ),
+        ];
+        foreach ($samples as $what => $id) {
+            $client = $this->two_criteria_client();
+            calibration_samples::score($id);
+            $this->assertSame('scored', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $id]), $what);
+            $this->assertSame(['Introduction'], $this->scored_names($id), $what);
+            $this->assertNull($DB->get_field('presenterai_calsample', 'visualkey', ['id' => $id]), $what);
+            $this->assertStringNotContainsString('Gestures', $client->calls[0][0] . $client->calls[0][1], $what);
+        }
+        $this->assertSame([], $vision->calls);
+    }
+
+    /**
+     * Over the rater's calvision limit the sample is queued again unscored, never scored without its video.
+     *
+     * @return void
+     */
+    public function test_rate_limited_visual_pass_defers_the_sample(): void {
+        global $DB;
+        rate_limiter::set_test_now(1900000000);
+        $vision = $this->use_video();
+        $client = $this->two_criteria_client();
+        for ($i = 0; $i < rate_limiter::CALSCORE_MAX; $i++) {
+            rate_limiter::hit('calvision', (int) $this->teacher->id, rate_limiter::CALSCORE_MAX, rate_limiter::CALSCORE_WINDOW);
+        }
+        $id = calibration_samples::add_attempt($this->instance, (int) $this->video_attempt()->id, (int) $this->teacher->id);
+        $DB->delete_records('task_adhoc');
+
+        ob_start();
+        calibration_samples::score($id, true, 0, (int) $this->teacher->id);
+        ob_end_clean();
+
+        $this->assertSame('pending', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $id]));
+        $this->assertSame([], $vision->calls);
+        $this->assertSame([], $client->calls);
+        $this->assertCount(1, \core\task\manager::get_adhoc_tasks(score_calibration_sample::class));
+    }
+
+    /**
+     * Unusable frames: the sample is scored without the visual criterion, and the visual key is recorded,
+     * so it isn't offered for rescoring again and again.
+     *
+     * @return void
+     */
+    public function test_unusable_frames_score_without_the_visual_criterion(): void {
+        global $DB;
+        $this->use_video(['note' => 'Too dark.', 'unusable_frames' => 0, 'confidence' => 'low']);
+        $client = $this->two_criteria_client();
+        $id = calibration_samples::add_attempt($this->instance, (int) $this->video_attempt()->id, (int) $this->teacher->id);
+
+        calibration_samples::score($id);
+
+        $this->assertSame('scored', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $id]));
+        $this->assertSame(['Introduction'], $this->scored_names($id));
+        $this->assertStringNotContainsString('Gestures', $client->calls[0][0] . $client->calls[0][1]);
+        $eligible = calibration::eligible(rubric_manager::resolve($this->instance, $this->ctx)['criteria'], $this->instance);
+        $this->assertSame(
+            calibration::visual_key($eligible, $this->instance),
+            $DB->get_field('presenterai_calsample', 'visualkey', ['id' => $id])
+        );
+    }
+
+    /**
+     * Frames the site can't analyze are a transient failure: retried, then the sample fails.
+     *
+     * @return void
+     */
+    public function test_unavailable_vision_is_retried_then_fails(): void {
+        global $DB;
+        $this->use_video();
+        route_resolver::set_test_client(route_resolver::PURPOSE_VISION, video_vision_test::fake_client([
+            new ai_exception('http_5xx', true),
+        ]));
+        $client = $this->two_criteria_client();
+        $id = calibration_samples::add_attempt($this->instance, (int) $this->video_attempt()->id, (int) $this->teacher->id);
+
+        try {
+            calibration_samples::score($id, true);
+            $this->fail('Unavailable vision was not rethrown.');
+        } catch (ai_exception $e) {
+            $this->assertTrue($e->transient);
+        }
+        $this->assertDebuggingCalled();
+        $this->assertSame('pending', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $id]));
+
+        $this->use_video(false);
+        ob_start();
+        calibration_samples::score($id, false);
+        ob_end_clean();
+        $this->assertSame('failed', $DB->get_field('presenterai_calsample', 'aistatus', ['id' => $id]));
+        $this->assertSame([], $client->calls);
+    }
+
+    /**
+     * A sample with frames is stale while its visual key isn't the one now; one without frames never is
+     * for a visual reason. rescorable() follows the same rule.
+     *
+     * @return void
+     */
+    public function test_visual_key_staleness_only_touches_samples_with_frames(): void {
+        global $DB;
+        $this->use_video();
+        $eligible = calibration::eligible(rubric_manager::resolve($this->instance, $this->ctx)['criteria'], $this->instance);
+        $key = calibration::visual_key($eligible, $this->instance);
+        $model = calibration::current_model();
+        $hash = calibration::rubric_hash($eligible, $this->instance);
+
+        $video = calibration_samples::add_attempt($this->instance, (int) $this->video_attempt()->id, (int) $this->teacher->id);
+        $this->set_scored($video, ['visualkey' => $key]);
+        $plain = calibration_samples::add_attempt($this->instance, (int) $this->attempt()->id, (int) $this->teacher->id);
+        $this->set_scored($plain);
+        $generated = $this->generated_sample();
+        $this->set_scored($generated);
+        $DB->delete_records('task_adhoc');
+
+        $list = calibration_samples::list((int) $this->instance->id);
+        $this->assertTrue($list[$video]->hasframes);
+        $this->assertFalse($list[$plain]->hasframes);
+        $this->assertFalse($list[$generated]->hasframes);
+        foreach ([$video, $plain, $generated] as $id) {
+            $this->assertTrue(calibration_samples::is_current($list[$id], $model, $hash, '', $key), (string) $id);
+        }
+        $this->assertSame([], calibration_samples::rescorable($this->instance, $this->ctx));
+
+        // Another visual key now (the vision model or a visual criterion changed): only the video sample.
+        $this->assertFalse(calibration_samples::is_current($list[$video], $model, $hash, '', $key . 'x'));
+        $this->assertTrue(calibration_samples::is_current($list[$plain], $model, $hash, '', $key . 'x'));
+        $this->assertTrue(calibration_samples::is_current($list[$generated], $model, $hash, '', $key . 'x'));
+        $this->use_rubric([
+            ['name' => 'Introduction', 'description' => 'd', 'max_score' => 5],
+            ['name' => 'Gestures', 'description' => 'Uses the hands and face.', 'max_score' => 5, 'visual' => true],
+        ]);
+        $this->assertSame([$video], calibration_samples::rescorable($this->instance, $this->ctx));
+
+        // Never scored with a visual key (scored before a visual criterion counted): stale too.
+        $DB->set_field('presenterai_calsample', 'visualkey', null, ['id' => $video]);
+        $list = calibration_samples::list((int) $this->instance->id);
+        $this->assertFalse(calibration_samples::is_current($list[$video], $model, $hash, '', $key));
+
+        // No visual key now: nothing is stale for a visual reason.
+        $this->assertTrue(calibration_samples::is_current($list[$video], $model, $hash, '', ''));
+    }
+
+    /**
+     * A visual level is kept only on a sample with frames.
+     *
+     * @return void
+     */
+    public function test_save_mark_drops_a_visual_level_on_a_sample_without_frames(): void {
+        $this->use_video();
+        $video = calibration_samples::add_attempt($this->instance, (int) $this->video_attempt()->id, (int) $this->teacher->id);
+        $generated = $this->generated_sample();
+
+        foreach ([$video, $generated] as $id) {
+            calibration_samples::save_mark((int) $this->instance->id, $id, (int) $this->teacher->id, [
+                'introduction' => 4,
+                'gestures' => 3,
+            ], '');
+        }
+        $marks = calibration_samples::marks([$video, $generated]);
+        $this->assertSame(['introduction' => 4, 'gestures' => 3], $marks[$video][0]->levels);
+        $this->assertSame(['introduction' => 4], $marks[$generated][0]->levels);
     }
 }

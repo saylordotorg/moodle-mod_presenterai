@@ -247,6 +247,36 @@ final class calibration_generator_test extends \advanced_testcase {
     }
 
     /**
+     * A criterion judged from video is left out of the writing prompt even when it is calibratable: a
+     * written sample has no video to judge.
+     *
+     * @return void
+     */
+    public function test_prompt_leaves_out_criteria_judged_from_video(): void {
+        global $DB;
+        foreach (['videovision' => 1, 'visualscored' => 1, 'mode' => 'video'] as $field => $value) {
+            $DB->set_field('presenterai', $field, $value, ['id' => $this->instance->id]);
+            $this->instance->$field = $value;
+        }
+        $this->use_rubric([
+            ['name' => 'Pacing', 'description' => 'Steady pace throughout.', 'max_score' => 5],
+            ['name' => 'Gesture and Eye Contact', 'description' => 'Looks at the audience.', 'max_score' => 5,
+                'visual' => true],
+        ]);
+        $eligible = \mod_presenterai\local\calibration::eligible(
+            \mod_presenterai\local\rubric_manager::resolve($this->instance, $this->ctx)['criteria'],
+            $this->instance
+        );
+        $this->assertArrayHasKey('gesture and eye contact', $eligible);
+
+        $prompt = calibration_generator::prompt($this->instance, $this->ctx, 'strong');
+
+        $this->assertStringContainsString('Pacing: Steady pace throughout.', $prompt['user']);
+        $this->assertStringNotContainsString('Gesture and Eye Contact', $prompt['user']);
+        $this->assertStringNotContainsString('Looks at the audience.', $prompt['user']);
+    }
+
+    /**
      * A long topic and long rubric text are cut to the scoring prompt's topic limit.
      *
      * @return void

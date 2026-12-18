@@ -266,6 +266,7 @@
         <FIELD NAME="aimodel" TYPE="char" LENGTH="100" NOTNULL="true" SEQUENCE="false"/>
         <FIELD NAME="rubrichash" TYPE="char" LENGTH="40" NOTNULL="false" SEQUENCE="false" COMMENT="calibration::rubric_hash() when the sample was scored."/>
         <FIELD NAME="audiomodel" TYPE="char" LENGTH="100" NOTNULL="false" SEQUENCE="false" COMMENT="calibration::audio_model_key() of the audio model that scored it, when the audio scored any criterion; null otherwise."/>
+        <FIELD NAME="visualkey" TYPE="char" LENGTH="255" NOTNULL="false" SEQUENCE="false" COMMENT="calibration::visual_key() the sample's visual pass was tried under; null when none was tried."/>
         <FIELD NAME="createdby" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
         <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
       </FIELDS>

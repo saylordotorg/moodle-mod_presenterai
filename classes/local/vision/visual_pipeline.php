@@ -18,6 +18,7 @@ namespace mod_presenterai\local\vision;
 
 use mod_presenterai\event\visual_summary_judge_unavailable;
 use mod_presenterai\event\visual_summary_rejected;
+use mod_presenterai\local\ai\ai_exception;
 use mod_presenterai\local\ai\rate_limiter;
 use mod_presenterai\local\ai\route_resolver;
 use mod_presenterai\local\ai\usage;
@@ -126,20 +127,79 @@ final class visual_pipeline {
     }
 
     /**
+     * The same pass as evidence(), for scoring a calibration sample: no side effects on the learner.
+     *
+     * The raw note is not stored on the recording (its visualevidence and visualevidenceat stay as they
+     * are), the rate limit is the 'calvision' bucket of the user the sample runs as, with the calibration
+     * scoring limits, and the usage row is that user's. Never throws, except when that user is rate limited.
+     *
+     * @param \stdClass $rec The recording row. It is not changed.
+     * @param \stdClass $instance The presenterai row.
+     * @param \context_module $ctx The module context.
+     * @param string $scoringroute The route the scoring call will take, route_resolver::scoring_route().
+     * @param int $userid The user the sample is scored as.
+     * @return array As evidence().
+     * @throws ai_exception RATE_LIMITED, with retryafter, when that user is over the limit.
+     */
+    public static function calibration_evidence(
+        \stdClass $rec,
+        \stdClass $instance,
+        \context_module $ctx,
+        string $scoringroute,
+        int $userid
+    ): array {
+        try {
+            return self::evidence_unguarded($rec, $instance, $ctx, $scoringroute, [
+                'store' => false,
+                'bucket' => 'calvision',
+                'max' => rate_limiter::CALSCORE_MAX,
+                'window' => rate_limiter::CALSCORE_WINDOW,
+                'userid' => $userid,
+                'throwlimit' => true,
+            ]);
+        } catch (ai_exception $e) {
+            if ($e->reason === ai_exception::RATE_LIMITED) {
+                throw $e;
+            }
+            return self::state(self::EVIDENCE_UNAVAILABLE);
+        } catch (\Throwable $e) {
+            debugging(
+                'mod_presenterai calibration visual evidence failed for recording ' . (int) $rec->id . ': ' . get_class($e),
+                DEBUG_DEVELOPER
+            );
+            return self::state(self::EVIDENCE_UNAVAILABLE);
+        }
+    }
+
+    /**
      * evidence(), allowed to throw.
+     *
+     * The options are for calibration_evidence(); without them this is the learner's pass.
      *
      * @param \stdClass $rec The recording row.
      * @param \stdClass $instance The presenterai row.
      * @param \context_module $ctx The module context.
      * @param string $scoringroute The scoring route.
+     * @param array $opts 'store' (bool, whether the raw note may be stored; default true, and only while
+     *     store_evidence_enabled()), 'bucket', 'max' and 'window' (the rate limit; default the learner's
+     *     video_vision limit), 'userid' (whose limit and usage row; default the recording's learner),
+     *     'throwlimit' (bool, throw ai_exception RATE_LIMITED instead of answering unavailable; default false).
      * @return array As evidence().
+     * @throws ai_exception RATE_LIMITED, only with 'throwlimit'.
      */
     private static function evidence_unguarded(
         \stdClass $rec,
         \stdClass $instance,
         \context_module $ctx,
-        string $scoringroute
+        string $scoringroute,
+        array $opts = []
     ): array {
+        $store = (bool) ($opts['store'] ?? true);
+        $bucket = (string) ($opts['bucket'] ?? 'video_vision');
+        $max = (int) ($opts['max'] ?? rate_limiter::VISION_MAX);
+        $window = (int) ($opts['window'] ?? rate_limiter::VISION_WINDOW);
+        $owner = (int) ($opts['userid'] ?? $rec->userid);
+
         if (!self::takes_frames($instance) || (string) ($rec->mode ?? 'video') === 'audio') {
             return self::state(self::EVIDENCE_NONE);
         }
@@ -158,8 +218,12 @@ final class visual_pipeline {
         if ($client === null) {
             return self::state(self::EVIDENCE_UNAVAILABLE);
         }
-        $owner = (int) $rec->userid;
-        if (rate_limiter::hit('video_vision', $owner, rate_limiter::VISION_MAX, rate_limiter::VISION_WINDOW)) {
+        if (rate_limiter::hit($bucket, $owner, $max, $window)) {
+            if (!empty($opts['throwlimit'])) {
+                $e = ai_exception::for_reason(ai_exception::RATE_LIMITED, 'Over the ' . $bucket . ' limit.');
+                $e->retryafter = rate_limiter::seconds_until_reset($bucket, $owner, $window);
+                throw $e;
+            }
             return self::state(self::EVIDENCE_UNAVAILABLE);
         }
 
@@ -209,7 +273,7 @@ final class visual_pipeline {
             'confidence' => (string) $seen['confidence'],
             'unusable_frames' => (int) $seen['unusable_frames'],
         ];
-        if (self::store_evidence_enabled()) {
+        if ($store && self::store_evidence_enabled()) {
             self::store_evidence($rec, $evidence);
         }
 
