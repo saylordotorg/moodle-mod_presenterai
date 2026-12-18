@@ -29,6 +29,7 @@
     * rootid - The id of the root element.
     * heading - "Sample N".
     * learner - For a real attempt, the learner and date; '' otherwise.
+    * fromvideo - Whether the form has a criterion judged from video, which the rater judges by watching.
     * canplay - Whether the recording player is shown.
     * recordingid - The recording to play, 0 when there is none.
     * watcharia - The player's accessible name.
@@ -41,6 +42,7 @@
         "rootid": "mod-presenterai-calmark",
         "heading": "Sample 3",
         "learner": "",
+        "fromvideo": false,
         "canplay": false,
         "recordingid": 0,
         "watcharia": "",
@@ -55,6 +57,9 @@
     <p class="small">{{learner}}</p>
     {{/learner}}
     <p>{{#str}}calibration_mark_note, mod_presenterai{{/str}}</p>
+    {{#fromvideo}}
+    <p>{{#str}}calibration_mark_videonote, mod_presenterai{{/str}}</p>
+    {{/fromvideo}}
     {{#canplay}}
     <p>{{#str}}calibration_realnote, mod_presenterai{{/str}}</p>
     <div class="mod-presenterai-player" data-region="player" tabindex="-1"></div>

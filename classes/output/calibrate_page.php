@@ -200,10 +200,15 @@ final class calibrate_page implements \renderable, \templatable {
     /**
      * The calibratable criteria in rubric order, for the mark form.
      *
+     * @param \stdClass|null $sample The sample being marked: a criterion judged from video is left out when
+     *     it has no still frames (calibration_samples::markable_criteria()). Null for every eligible criterion.
      * @return array[] A list of resolved criteria.
      */
-    public function criteria(): array {
-        return array_values($this->eligible());
+    public function criteria(?\stdClass $sample = null): array {
+        if ($sample === null) {
+            return array_values($this->eligible());
+        }
+        return array_values(calibration_samples::markable_criteria($this->eligible(), $sample));
     }
 
     /**
@@ -237,10 +242,15 @@ final class calibrate_page implements \renderable, \templatable {
                 ]);
             }
         }
+        $fromvideo = false;
+        foreach ($this->criteria($sample) as $criterion) {
+            $fromvideo = $fromvideo || !empty($criterion['visual']);
+        }
         return [
             'rootid' => self::MARK_ROOT_ID,
             'heading' => $label,
             'learner' => $learner,
+            'fromvideo' => $fromvideo,
             'canplay' => $canplay,
             'recordingid' => $canplay ? (int) $sample->recordingid : 0,
             'watcharia' => $watcharia,
@@ -263,7 +273,8 @@ final class calibrate_page implements \renderable, \templatable {
         $row = $state['row'];
         if ($row === null) {
             return ['hasrow' => false, 'applies' => false, 'stopped' => false, 'reason' => '', 'offerrescore' => false,
-                'audiostopped' => false, 'audiotext' => '', 'summary' => '', 'tables' => []];
+                'audiostopped' => false, 'audiotext' => '', 'visualstopped' => false, 'visualtext' => '', 'summary' => '',
+                'tables' => []];
         }
         $reason = '';
         if (!$state['applies']) {
@@ -288,6 +299,8 @@ final class calibrate_page implements \renderable, \templatable {
                 && $offerrescore,
             'audiostopped' => !empty($state['audiostopped']),
             'audiotext' => !empty($state['audiostopped']) ? get_string('calibration_reason_audio', 'mod_presenterai') : '',
+            'visualstopped' => !empty($state['visualstopped']),
+            'visualtext' => !empty($state['visualstopped']) ? get_string('calibration_reason_visual', 'mod_presenterai') : '',
             'summary' => $summary,
             'tables' => $tables,
         ];
@@ -327,6 +340,7 @@ final class calibrate_page implements \renderable, \templatable {
         $model = calibration::current_model();
         $hash = calibration::rubric_hash($eligible, $this->instance);
         $audio = calibration::audio_model_key(calibration::current_audio_model());
+        $visual = calibration::visual_key($eligible, $this->instance);
 
         $rows = [];
         $number = 0;
@@ -359,7 +373,8 @@ final class calibrate_page implements \renderable, \templatable {
                 && ($sample->kind === calibration_samples::KIND_ATTEMPT || trim((string) $sample->transcript) !== '');
             $canmark = $readable && $mayscore;
             $scored = $sample->aistatus === calibration_samples::STATUS_SCORED;
-            if ($canmark && $mine === null && $scored && calibration_samples::is_current($sample, $model, $hash, $audio)) {
+            $current = $scored && calibration_samples::is_current($sample, $model, $hash, $audio, $visual);
+            if ($canmark && $mine === null && $current) {
                 $left++;
             }
             $showai = $mine !== null && $scored;
@@ -557,6 +572,9 @@ final class calibrate_page implements \renderable, \templatable {
         }
         if (!empty($criterion['audio'])) {
             $out[] = get_string('calibration_warn_audio', 'mod_presenterai');
+        }
+        if (!empty($criterion['visual'])) {
+            $out[] = get_string('calibration_warn_visual', 'mod_presenterai');
         }
         if ($criterion['raterspread'] !== null) {
             $out[] = get_string('calibration_raterspread', 'mod_presenterai', format_float((float) $criterion['raterspread'], 2));

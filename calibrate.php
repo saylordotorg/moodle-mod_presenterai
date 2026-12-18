@@ -87,7 +87,7 @@ if ($action === 'mark') {
     $page = new calibrate_page($instance, $cm, $context, (int) $USER->id, $groupid);
     $form = new calibration_mark_form(
         new moodle_url($baseurl, ['action' => 'mark', 'sampleid' => (int) $sample->id]),
-        ['cmid' => (int) $cm->id, 'sample' => $sample, 'criteria' => $page->criteria()]
+        ['cmid' => (int) $cm->id, 'sample' => $sample, 'criteria' => $page->criteria($sample)]
     );
     if ($form->is_cancelled()) {
         redirect($baseurl);

@@ -416,6 +416,73 @@ final class calibration_report_test extends \advanced_testcase {
     }
 
     /**
+     * A visual criterion's pairs come only from real attempts scored under the visual key now.
+     *
+     * @return void
+     */
+    public function test_visual_criterion_counts_only_video_samples_with_the_current_key(): void {
+        global $DB;
+        $this->use_rubric([
+            ['name' => 'Introduction', 'description' => 'd', 'max_score' => 5],
+            ['name' => 'Gestures', 'description' => 'd', 'max_score' => 5, 'visual' => true],
+        ]);
+        foreach (['videovision' => 1, 'visualscored' => 1, 'mode' => 'video'] as $field => $value) {
+            $DB->set_field('presenterai', $field, $value, ['id' => $this->instance->id]);
+            $this->instance->$field = $value;
+        }
+        route_resolver::set_test_client(route_resolver::PURPOSE_VISION, self::client('openai', 'vision-one'));
+        $eligible = calibration::eligible(rubric_manager::resolve($this->instance, $this->ctx)['criteria'], $this->instance);
+        $key = calibration::visual_key($eligible, $this->instance);
+        $this->assertNotSame('', $key);
+        $learner = $this->getDataGenerator()->create_and_enrol(get_course($this->instance->course), 'student');
+        $attempt = function (bool $frames, ?string $visualkey, int $ai, int $rater) use ($learner): int {
+            $rec = $this->gen->create_recording([
+                'presenteraiid' => $this->instance->id,
+                'userid' => $learner->id,
+                'transcript' => 'A speech that is long enough.',
+                'frameskey' => $frames ? random_string(10) . '.jpg' : null,
+            ]);
+            return $this->sample(
+                [self::entry('Introduction', $ai), self::entry('Gestures', $ai, ['visual' => true])],
+                [['introduction' => $rater, 'gestures' => $rater]],
+                ['kind' => calibration_samples::KIND_ATTEMPT, 'recordingid' => $rec->id, 'transcript' => null,
+                    'visualkey' => $visualkey]
+            );
+        };
+        for ($i = 0; $i < 8; $i++) {
+            $attempt(true, $key, 5, 4);
+        }
+        // Scored under another key: stale, so left out of both criteria.
+        $attempt(true, 'openai:vision-zero:' . sha1('old'), 1, 5);
+        // No frames: the rater's visual level is dropped, and the AI's visual entry doesn't count.
+        $attempt(false, null, 3, 3);
+        // A generated sample has no video at all.
+        $this->sample(
+            [self::entry('Introduction', 3), self::entry('Gestures', 1, ['visual' => true])],
+            [['introduction' => 3, 'gestures' => 5]]
+        );
+
+        $report = calibration_report::build($this->instance, $this->ctx);
+
+        $this->assertSame(10, $report['samples']);
+        $this->assertSame(1, $report['stale']);
+        $gestures = self::row($report, 'gestures');
+        $this->assertTrue($gestures['visual']);
+        $this->assertSame(8, $gestures['n']);
+        $this->assertSame(1.0, $gestures['gap']);
+        $this->assertTrue($gestures['offered']);
+        $introduction = self::row($report, 'introduction');
+        $this->assertFalse($introduction['visual']);
+        $this->assertSame(10, $introduction['n']);
+
+        // Another vision model now: the video samples go stale and no visual pair is left.
+        route_resolver::set_test_client(route_resolver::PURPOSE_VISION, self::client('openai', 'vision-two'));
+        $report = calibration_report::build($this->instance, $this->ctx);
+        $this->assertSame(0, self::row($report, 'gestures')['n']);
+        $this->assertSame(9, $report['stale']);
+    }
+
+    /**
      * An attempt sample scored from the audio, with its audio model recorded.
      *
      * @param \stdClass $learner Whose attempt it is.
