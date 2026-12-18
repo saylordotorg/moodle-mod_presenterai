@@ -47,8 +47,8 @@ final class calibration_report {
      *     usable samples still being written or scored. 'criteria' has one entry per eligible criterion in
      *     rubric order: key, name, max, n (pairs), gap, exact, raterlevels, fewtop, raterspread, table,
      *     before, after, offered, mixed, audio, visual. A visual criterion's pair counts only on a real
-     *     attempt scored under the visual key now (calibration::visual_key()). 'raterspread' is taken over the samples that made a pair,
-     *     so it matches 'n'. 'offered' needs calibration to be available, calibration_fit::offered(), and
+     *     attempt scored under the visual key now (calibration::visual_key()). 'raterspread' is taken over
+     *     the samples that made a pair, so it matches 'n'. 'offered' needs calibration to be available, calibration_fit::offered(), and
      *     the rounded 'after' to be lower than the rounded 'before', so the page can't show equal errors
      *     beside an offered table. 'mixed' lists an AI level when at least two rater levels each have two
      *     or more samples there; its 'levels' shows every rater level seen at that AI level.
