@@ -2,6 +2,8 @@
 
 This guide is for a course lead or administrator who wants PresenterAI's AI scores on one activity to sit closer to a subject expert's (SME's) scores. The page-by-page reference is the "Calibrate scoring" section of the README. This guide covers how to plan the work, how to run it with an SME who scores outside Moodle, and how to move a calibration from a test site to a production site.
 
+[Watch the three-minute video of the steps on YouTube](https://youtu.be/toDYI4E9MM8). It shows the Calibrate scoring page on a test site running 0.11.0: adding eight practice recordings as samples, entering an SME's levels for one of them, reading the comparison and applying the two adjustments it offers. The speeches and the scores in it are test data.
+
 ## What calibration does and doesn't do
 
 - It compares the AI's level on each rubric criterion with the levels your SME gave the same speeches, and where the AI leans one way it proposes a table that moves the AI's future levels on that criterion by at most one level.
