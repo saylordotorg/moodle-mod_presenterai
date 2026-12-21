@@ -91,7 +91,7 @@ final class recording_manager {
     /** @var int Largest PDF deck accepted, 20 MB. */
     public const MAX_DECK_BYTES = 20971520;
 
-    /** @var int Largest frame contact sheet accepted, 8 MB. Six 426 by 240 JPEG cells come to well under 1 MB. */
+    /** @var int Largest frame contact sheet accepted, 8 MB. Twelve 426 by 240 JPEG cells come to well under 1 MB. */
     public const MAX_FRAMES_BYTES = 8388608;
 
     /** @var string[] Extensions a frame contact sheet may be uploaded with. frames.js makes JPEG. */

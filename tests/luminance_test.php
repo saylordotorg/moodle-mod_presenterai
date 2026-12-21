@@ -37,19 +37,21 @@ final class luminance_test extends \advanced_testcase {
      * A lit cell needs texture: a flat colour has no detail to read and the
      * check rightly calls it dark.
      *
-     * @param int[] $darkcells Cell indexes, 0 to 5, reading order.
+     * @param int[] $darkcells Cell indexes in reading order, from 0.
      * @param int $width Sheet width.
      * @param int $height Sheet height.
+     * @param int $cols Columns in the grid.
+     * @param int $rows Rows in the grid.
      * @return string JPEG bytes.
      */
-    public static function sheet(array $darkcells, int $width = 1278, int $height = 480): string {
+    public static function sheet(array $darkcells, int $width = 1278, int $height = 480, int $cols = 3, int $rows = 2): string {
         $image = imagecreatetruecolor($width, $height);
-        $cellw = intdiv($width, 3);
-        $cellh = intdiv($height, 2);
+        $cellw = intdiv($width, $cols);
+        $cellh = intdiv($height, $rows);
         mt_srand(42);
         for ($y = 0; $y < $height; $y += 4) {
             for ($x = 0; $x < $width; $x += 4) {
-                $cell = min(2, intdiv($x, $cellw)) + 3 * min(1, intdiv($y, $cellh));
+                $cell = min($cols - 1, intdiv($x, $cellw)) + $cols * min($rows - 1, intdiv($y, $cellh));
                 $grey = in_array($cell, $darkcells, true) ? 0 : mt_rand(90, 240);
                 $colour = imagecolorallocate($image, $grey, $grey, $grey);
                 imagefilledrectangle($image, $x, $y, $x + 3, $y + 3, $colour);
@@ -130,7 +132,46 @@ final class luminance_test extends \advanced_testcase {
      * @return void
      */
     public function test_grid_scales_to_the_image(): void {
-        $this->assertSame(3, luminance::check(self::sheet([3, 4, 5], 641, 301))['dark']);
+        $this->assertSame(3, luminance::check(self::sheet([3, 4, 5], 639, 240))['dark']);
+        $this->assertSame(['dark' => 2, 'cells' => 12], luminance::check(self::sheet([0, 11], 852, 360, 4, 3)));
+    }
+
+    /**
+     * The layout comes from the sheet's shape: six frames in 3x2 or twelve in 4x3.
+     *
+     * @return void
+     */
+    public function test_grid_from_size(): void {
+        $this->assertSame(['cols' => 3, 'rows' => 2], luminance::grid(1278, 480));
+        $this->assertSame(['cols' => 4, 'rows' => 3], luminance::grid(1704, 720));
+        $this->assertSame(['cols' => 3, 'rows' => 2], luminance::grid(639, 240));
+        $this->assertSame(['cols' => 4, 'rows' => 3], luminance::grid(852, 360));
+        $this->assertSame(['cols' => 3, 'rows' => 2], luminance::grid(0, 0));
+    }
+
+    /**
+     * A twelve-frame sheet may have four dark cells, not five.
+     *
+     * @return void
+     */
+    public function test_twelve_cell_sheet_four_dark_passes_five_fails(): void {
+        $four = luminance::check(self::sheet([0, 3, 6, 9], 1704, 720, 4, 3));
+        $this->assertSame(['dark' => 4, 'cells' => 12], $four);
+        $this->assertFalse(luminance::too_dark($four));
+        $five = luminance::check(self::sheet([0, 3, 6, 9, 11], 1704, 720, 4, 3));
+        $this->assertSame(5, $five['dark']);
+        $this->assertTrue(luminance::too_dark($five));
+    }
+
+    /**
+     * The unusable threshold is a third of the frames, rounded down.
+     *
+     * @return void
+     */
+    public function test_max_unusable(): void {
+        $this->assertSame(2, luminance::max_unusable(6));
+        $this->assertSame(4, luminance::max_unusable(12));
+        $this->assertSame(0, luminance::max_unusable(1));
     }
 
     /**

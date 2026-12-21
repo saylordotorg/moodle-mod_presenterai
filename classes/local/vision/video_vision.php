@@ -48,6 +48,9 @@ final class video_vision {
     /** @var int Largest sheet read, 8 MB, the same ceiling start_upload enforces. */
     public const MAX_FRAMES_BYTES = recording_manager::MAX_FRAMES_BYTES;
 
+    /** @var int Frames on a sheet whose size could not be read: the pre-1.0.1 layout. */
+    public const DEFAULT_FRAMES = 6;
+
     /** @var int Characters of the note kept, as SOLA's MAX_NOTE_CHARS. */
     public const MAX_NOTE_CHARS = 900;
 
@@ -67,7 +70,8 @@ final class video_vision {
      * @param bool|null $called Set to true once the client has been called, so the caller
      *     records spend even when the call then throws.
      * @return array ['note' => string, 'confidence' => 'high'|'medium'|'low', 'unusable_frames' => int,
-     *     'dark' => int|null (dark cells, null when the check could not run), 'badimage' => bool]
+     *     'dark' => int|null (dark cells, null when the check could not run), 'badimage' => bool,
+     *     'frames' => int (frames on the sheet, from its shape; DEFAULT_FRAMES when unreadable)]
      * @throws \moodle_exception When the sheet cannot be read; anything the client throws.
      */
     public static function observe(
@@ -78,7 +82,8 @@ final class video_vision {
         ?bool &$called = null
     ): array {
         $called = false;
-        $result = ['note' => '', 'confidence' => 'low', 'unusable_frames' => 0, 'dark' => null, 'badimage' => false];
+        $result = ['note' => '', 'confidence' => 'low', 'unusable_frames' => 0, 'dark' => null, 'badimage' => false,
+            'frames' => self::DEFAULT_FRAMES];
 
         $key = (string) ($rec->frameskey ?? '');
         if ($key === '') {
@@ -96,6 +101,12 @@ final class video_vision {
             // The browser sent something that isn't a picture. Nothing to look at.
             $result['badimage'] = true;
             return $result;
+        }
+
+        $size = @getimagesizefromstring($bytes);
+        if (is_array($size)) {
+            $grid = luminance::grid((int) $size[0], (int) $size[1]);
+            $result['frames'] = $grid['cols'] * $grid['rows'];
         }
 
         $lum = luminance::check($bytes);

@@ -86,9 +86,6 @@ final class visual_pipeline {
     /** @var string Usable evidence. */
     public const EVIDENCE_OK = 'ok';
 
-    /** @var int Frames the model may call unusable before the evidence is (design 4.2). */
-    public const MAX_UNUSABLE_FRAMES = 2;
-
     /** @var int Default days the raw note is kept (design 7.1). */
     public const DEFAULT_VISUAL_DATA_DAYS = 30;
 
@@ -256,13 +253,14 @@ final class visual_pipeline {
             return self::state(self::EVIDENCE_UNAVAILABLE);
         }
 
+        $frames = (int) ($seen['frames'] ?? video_vision::DEFAULT_FRAMES);
         // Layer 0. The luminance half is evidence; the rest is the model's
         // own report, worth having and not independent (design 4.2).
         $unusable = !empty($seen['badimage'])
-            || ($seen['dark'] !== null && (int) $seen['dark'] > luminance::MAX_DARK_CELLS)
+            || ($seen['dark'] !== null && (int) $seen['dark'] > luminance::max_unusable($frames))
             || trim((string) $seen['note']) === ''
             || (string) $seen['confidence'] === 'low'
-            || (int) $seen['unusable_frames'] > self::MAX_UNUSABLE_FRAMES;
+            || (int) $seen['unusable_frames'] > luminance::max_unusable($frames);
         if ($unusable) {
             return self::state(self::EVIDENCE_UNUSABLE);
         }

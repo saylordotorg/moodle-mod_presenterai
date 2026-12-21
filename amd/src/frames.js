@@ -17,9 +17,12 @@
  * Sample still frames from a finished recording into one contact sheet, in the browser.
  *
  * A port of SOLA's soapbox_frames.js (v7.5.1) with the shipped numbers, which
- * DECISIONS.md C5 says to use: six frames in 426 by 240 cells, three columns
- * by two rows, one JPEG at quality 0.72, sampled from the middle 80 percent of
- * the recording. The first and last tenth are where a learner is reaching for
+ * DECISIONS.md C5 says to use: 426 by 240 cells, one JPEG at quality 0.72,
+ * sampled from the middle 80 percent of the recording. Since 1.0.1 the sheet
+ * holds twelve frames, four columns by three rows, so that gestures between
+ * six evenly spaced moments are less often missed; the server reads the
+ * layout from the sheet's shape, so six-frame sheets from older attempts
+ * still work. The first and last tenth are where a learner is reaching for
  * the mouse or settling into frame, and feedback drawn from those moments would
  * be about operating the recorder rather than about presenting.
  *
@@ -38,10 +41,10 @@
  */
 
 /** @var {number} Frames per sheet. */
-export const FRAME_COUNT = 6;
+export const FRAME_COUNT = 12;
 
 /** @var {number} Columns in the contact sheet. */
-export const COLS = 3;
+export const COLS = 4;
 
 /** @var {number} Width of one cell, in pixels. */
 export const CELL_W = 426;
@@ -53,7 +56,7 @@ export const CELL_H = 240;
 export const QUALITY = 0.72;
 
 /** @var {number} Give up on the whole extraction after this long. */
-export const TIMEOUT_MS = 12000;
+export const TIMEOUT_MS = 20000;
 
 /** @var {number} Give up on one seek after this long. */
 const SEEK_TIMEOUT_MS = 3000;

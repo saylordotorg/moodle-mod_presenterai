@@ -44,11 +44,14 @@ namespace mod_presenterai\local\vision;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 final class luminance {
-    /** @var int Columns in the contact sheet, as frames.js builds it. */
-    public const COLS = 3;
+    /** @var int Width of one frame cell, as frames.js draws it. */
+    public const CELL_W = 426;
 
-    /** @var int Rows in the contact sheet. */
-    public const ROWS = 2;
+    /** @var int Height of one frame cell. */
+    public const CELL_H = 240;
+
+    /** @var int[][] The layouts frames.js has produced, [cols, rows]: six frames before 1.0.1, twelve since. */
+    public const LAYOUTS = [[3, 2], [4, 3]];
 
     /** @var float A cell whose mean luma is below this is dark. */
     public const DARK_MEAN = 40.0;
@@ -59,8 +62,40 @@ final class luminance {
     /** @var int Sample every Nth pixel in each direction. */
     public const STEP = 4;
 
-    /** @var int More dark cells than this and the sheet is unusable (design 4.2: "more than two of the six"). */
-    public const MAX_DARK_CELLS = 2;
+    /**
+     * The grid a sheet was drawn in, from its shape.
+     *
+     * The cells keep their 16:9 shape whatever size the sheet is, so the
+     * sheet's aspect ratio tells the layouts apart even when it was scaled.
+     *
+     * @param int $width Sheet width in pixels.
+     * @param int $height Sheet height in pixels.
+     * @return array ['cols' => int, 'rows' => int]; 3x2 when the size is unusable.
+     */
+    public static function grid(int $width, int $height): array {
+        [$cols, $rows] = self::LAYOUTS[0];
+        if ($width > 0 && $height > 0) {
+            $best = INF;
+            foreach (self::LAYOUTS as [$c, $r]) {
+                $gap = abs(log(($c * self::CELL_W) / ($r * self::CELL_H)) - log($width / $height));
+                if ($gap < $best) {
+                    $best = $gap;
+                    [$cols, $rows] = [$c, $r];
+                }
+            }
+        }
+        return ['cols' => $cols, 'rows' => $rows];
+    }
+
+    /**
+     * How many of a sheet's frames may be dark or unusable before the sheet is (design 4.2: a third).
+     *
+     * @param int $frames Frames on the sheet.
+     * @return int Two of six, four of twelve.
+     */
+    public static function max_unusable(int $frames): int {
+        return intdiv(max(0, $frames), 3);
+    }
 
     /**
      * Whether GD can decode an image here at all.
@@ -90,23 +125,24 @@ final class luminance {
 
         $width = imagesx($image);
         $height = imagesy($image);
-        if ($width < self::COLS || $height < self::ROWS) {
+        ['cols' => $cols, 'rows' => $rows] = self::grid($width, $height);
+        if ($width < $cols || $height < $rows) {
             imagedestroy($image);
             return null;
         }
 
         $truecolor = imageistruecolor($image);
-        $cellw = intdiv($width, self::COLS);
-        $cellh = intdiv($height, self::ROWS);
+        $cellw = intdiv($width, $cols);
+        $cellh = intdiv($height, $rows);
         $dark = 0;
-        for ($row = 0; $row < self::ROWS; $row++) {
-            for ($col = 0; $col < self::COLS; $col++) {
+        for ($row = 0; $row < $rows; $row++) {
+            for ($col = 0; $col < $cols; $col++) {
                 $x0 = $col * $cellw;
                 $y0 = $row * $cellh;
                 // The last column and row run to the edge, so a sheet whose
                 // size is not a multiple of the grid loses no pixels.
-                $x1 = ($col === self::COLS - 1) ? $width : $x0 + $cellw;
-                $y1 = ($row === self::ROWS - 1) ? $height : $y0 + $cellh;
+                $x1 = ($col === $cols - 1) ? $width : $x0 + $cellw;
+                $y1 = ($row === $rows - 1) ? $height : $y0 + $cellh;
                 if (self::cell_is_dark($image, $truecolor, $x0, $y0, $x1, $y1)) {
                     $dark++;
                 }
@@ -114,17 +150,17 @@ final class luminance {
         }
         imagedestroy($image);
 
-        return ['dark' => $dark, 'cells' => self::COLS * self::ROWS];
+        return ['dark' => $dark, 'cells' => $cols * $rows];
     }
 
     /**
      * Whether a sheet's result fails layer 0.
      *
      * @param array|null $result A check() result, or null when the check was skipped.
-     * @return bool True only when the check ran and more than MAX_DARK_CELLS cells are dark.
+     * @return bool True only when the check ran and more than a third of the cells are dark.
      */
     public static function too_dark(?array $result): bool {
-        return $result !== null && (int) $result['dark'] > self::MAX_DARK_CELLS;
+        return $result !== null && (int) $result['dark'] > self::max_unusable((int) $result['cells']);
     }
 
     /**

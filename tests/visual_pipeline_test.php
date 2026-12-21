@@ -288,6 +288,26 @@ final class visual_pipeline_test extends \advanced_testcase {
     }
 
     /**
+     * On a twelve-frame sheet the model may call four frames unusable, not five.
+     *
+     * @return void
+     */
+    public function test_twelve_frame_sheet_unusable_threshold(): void {
+        if (!function_exists('imagejpeg')) {
+            $this->markTestSkipped('GD is not available.');
+        }
+        $this->vision(['note' => self::NOTE, 'unusable_frames' => 4, 'confidence' => 'medium']);
+        $rec = $this->recording([], luminance_test::sheet([], 1704, 720, 4, 3));
+        $this->assertSame(visual_pipeline::EVIDENCE_OK,
+            visual_pipeline::evidence($rec, $this->instance, $this->context, 'claude')['state']);
+
+        $this->vision(['note' => self::NOTE, 'unusable_frames' => 5, 'confidence' => 'medium']);
+        $rec = $this->recording([], luminance_test::sheet([], 1704, 720, 4, 3));
+        $this->assertSame(visual_pipeline::EVIDENCE_UNUSABLE,
+            visual_pipeline::evidence($rec, $this->instance, $this->context, 'claude')['state']);
+    }
+
+    /**
      * A dark sheet is unusable before any model sees it.
      *
      * @return void
