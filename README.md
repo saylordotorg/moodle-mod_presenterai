@@ -201,7 +201,7 @@ A teacher can score any attempt by hand, and can override the AI's score on any 
 
 ## Calibrate scoring
 
-For an instructor or SME who wants the AI's levels to sit closer to their own on one activity. You need the `mod/presenterai:calibrate` capability (editing teachers and managers have it by default) and, to write samples or add attempts, `mod/presenterai:useai`.
+For an instructor or SME who wants the AI's levels to sit closer to their own on one activity. For planning a calibration with an SME who scores outside Moodle, and for moving a calibration to another site, see [docs/CALIBRATION-GUIDE.md](docs/CALIBRATION-GUIDE.md). You need the `mod/presenterai:calibrate` capability (editing teachers and managers have it by default) and, to write samples or add attempts, `mod/presenterai:useai`.
 
 1. Open the activity, then "Calibrate scoring" in the settings menu next to Submissions.
 2. Under "Generate sample speeches", enter how many (1 to 20) and press "Generate sample speeches". The AI writes speeches on the activity's topic, some weak, some middling and some strong, and doesn't say which. Reload the page in a minute or two. Under "Add real attempts", tick scored attempts and press "Add real attempts" (this also needs the right to view all attempts). The list shows the 100 most recent. Use a mix of weak, middling and strong samples; at least 7 for each criterion are needed before an adjustment is offered, and more samples give a steadier adjustment.
