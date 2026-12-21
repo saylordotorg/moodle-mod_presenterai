@@ -36,4 +36,4 @@ Moodle 4.5 or later, PHP 8.1 to 8.3, a modern browser with MediaRecorder, and Gh
 
 STATUS
 
-Version 0.8.3 is a beta (0.4.0 was the first public release). 0.5.0 added the importer for SOLA's Soapbox feature. 0.8.3 is a security release: a learner can no longer raise their score by getting the AI to leave rubric criteria out of its answer, and S3 uploads always carry a size limit. Developed at Saylor University and open source under the GNU GPL v3 or later. Source, issues and releases: https://github.com/saylordotorg/moodle-mod_presenterai
+Version 1.0.0 is the first stable release (0.4.0 was the first public release). 0.5.0 added the importer for SOLA's Soapbox feature. 0.8.3 is a security release: a learner can no longer raise their score by getting the AI to leave rubric criteria out of its answer, and S3 uploads always carry a size limit. Developed at Saylor University and open source under the GNU GPL v3 or later. Source, issues and releases: https://github.com/saylordotorg/moodle-mod_presenterai
