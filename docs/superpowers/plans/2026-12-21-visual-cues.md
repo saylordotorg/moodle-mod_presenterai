@@ -91,6 +91,18 @@
 - [ ] **Step 4:** Run `--filter 'audio_criteria_test|scoring_prompt_test|scorer_test|calibration_samples_test'`. Expected: PASS.
 - [ ] **Step 5:** Commit: "Delivery: give the audio pass the vision note so visible note reading counts".
 
+### Task 4b: Say why an AI call failed
+
+On 2026-12-21, dev scoring failed with `http_4xx` only. Google's text, "HTTP 402: RESOURCE_EXHAUSTED: Your prepayment credits are depleted", was in the exception's `debuginfo` but never logged.
+
+**Files:** `classes/local/scorer.php` (`fail()`, around line 1006), `classes/local/ai/ai_exception.php`, the Gemini clients' HTTP status mapping, `lang/en/presenterai.php`. Test: `tests/scorer_test.php`, `tests/ai_gemini_client_test.php`.
+
+- [ ] **Step 1:** Write the failing tests:
+  - HTTP 402, or 429 with RESOURCE_EXHAUSTED and "prepayment" or "billing" in the body, maps to a new reason `ai_exception::BILLING`, and it is not retried.
+  - `scorer::fail()` mtrace output includes the redacted `debuginfo`: the key is stripped and it is trimmed to 400 characters.
+- [ ] **Step 2:** Implement. The teacher-facing failure text for BILLING says the site's AI account is out of credit and to contact the site admin.
+- [ ] **Step 3:** Run `--filter 'scorer_test|ai_gemini_client_test|ai_gemini_audio_client_test'`. Expected: PASS. Then commit "Scoring: log Google's error text; billing failures get their own reason".
+
 ### Task 5: Release 1.0.1
 
 - [ ] **Step 1:** Bump `version.php` to 2026122200 and 1.0.1, and add a CHANGES entry. Run the full suite (put php@8.3 first on PATH) and run phpcs. Expected: all green.
