@@ -608,7 +608,8 @@ class calibration_samples {
                     $rec,
                     $instance,
                     $transcript,
-                    $runas
+                    $runas,
+                    (string) ($visual['note'] ?? '')
                 );
             }
             $model = calibration::current_model();
@@ -677,8 +678,9 @@ class calibration_samples {
      * @param \stdClass $instance The presenterai row.
      * @param \context_module $ctx The activity's context.
      * @param int $runas The user the sample is scored as.
-     * @return array ['prompted' => array, 'block' => string, 'key' => ?string]. 'key' is calibration::visual_key()
-     *     when the pass was tried and answered, null when it wasn't tried.
+     * @return array ['prompted' => array, 'block' => string, 'key' => ?string, 'note' => string (only with a block)].
+     *     'key' is calibration::visual_key() when the pass was tried and answered, null when it wasn't tried.
+     *     'note' is the vision note, for the Delivery pass (1.0.1).
      * @throws ai_exception RATE_LIMITED when the user is over the limit; a transient one when the frames could
      *     not be analyzed.
      */
@@ -714,7 +716,7 @@ class calibration_samples {
             // Unusable frames, or anything else: scored without the visual criteria, as an attempt would be.
             return ['prompted' => $spoken, 'block' => '', 'key' => $key];
         }
-        return ['prompted' => $prompted, 'block' => $block, 'key' => $key];
+        return ['prompted' => $prompted, 'block' => $block, 'key' => $key, 'note' => (string) ($evidence['note'] ?? '')];
     }
 
     /**

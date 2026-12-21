@@ -253,7 +253,16 @@ final class scorer {
         // 0.9.0 (D36): criteria marked "judged from the audio" are scored again
         // from the recording's audio when the site allows it. It never fails
         // the attempt: without the audio they keep the transcript's score.
-        $criteria = audio_criteria::apply($criteria, $prompted, $rec, $instance, $transcript);
+        // 1.0.1: with usable frames, the note lets Delivery count visible reading from notes.
+        $criteria = audio_criteria::apply(
+            $criteria,
+            $prompted,
+            $rec,
+            $instance,
+            $transcript,
+            null,
+            $evidenceok ? (string) ($evidence['note'] ?? '') : ''
+        );
         // 0.10.0: the activity's active calibration, when it still applies, moves the AI's levels.
         $criteria = calibration::apply_to_criteria($criteria, $instance, $ctx);
         if (!self::enough_spoken_assessed($criteria)) {

@@ -267,6 +267,7 @@ final class scoring_prompt {
      *                 - level string, the speaking level, for the coaching register
      *                 - transcript string, may be ''
      *                 - guidance string, the instructor's scoring guidance, may be ''
+     *                 - visualnote string, the vision pass's note when the frames were usable, may be '' (1.0.1)
      * @return array ['system' => string, 'user' => string, 'schema' => ['name' => string, 'schema' => array]]
      */
     public static function build_audio(array $p): array {
@@ -289,8 +290,18 @@ final class scoring_prompt {
             . self::guidance_block((string) ($p['guidance'] ?? ''))
             . "\n\n" . prompt_text::get('prompt:audio_datarule');
 
+        // 1.0.1: what the frames show about reading from notes. Model output
+        // describing the learner's video, so it is fenced as data like the transcript.
+        $note = trim((string) ($p['visualnote'] ?? ''));
+        $evidence = '';
+        if ($note !== '') {
+            $system .= "\n\n" . prompt_text::get('prompt:audio_visualnote');
+            $evidence = "<visual_evidence>\n" . self::fence($note) . "\n</visual_evidence>\n\n";
+        }
+
         $transcript = \core_text::substr(trim((string) ($p['transcript'] ?? '')), 0, self::MAX_TRANSCRIPT_CHARS);
-        $user = "<transcript>\n" . self::fence($transcript) . "\n</transcript>\n\n" . prompt_text::get('prompt:audio_usermessage');
+        $user = $evidence . "<transcript>\n" . self::fence($transcript) . "\n</transcript>\n\n"
+            . prompt_text::get('prompt:audio_usermessage');
 
         $schema = self::schema(false);
         $schema['properties'] = ['criteria' => $schema['properties']['criteria']];
@@ -354,7 +365,7 @@ final class scoring_prompt {
      * @return string
      */
     public static function fence(string $text): string {
-        return (string) preg_replace('~<(/?)\s*(transcript|slides|previous_attempt)\b~i', '<$1-$2', $text);
+        return (string) preg_replace('~<(/?)\s*(transcript|slides|previous_attempt|visual_evidence)\b~i', '<$1-$2', $text);
     }
 
     /**

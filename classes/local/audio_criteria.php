@@ -90,6 +90,7 @@ final class audio_criteria {
      * @param \stdClass $instance The presenterai row.
      * @param string $transcript The transcript, for the model to name moments by.
      * @param int|null $usageuserid Whom the spend is logged against; the recording's owner when null.
+     * @param string $visualnote The vision note when the frames were usable, '' otherwise (1.0.1).
      * @return array The criteria, the marked ones with 'basis' and 'provisional'.
      */
     public static function apply(
@@ -98,7 +99,8 @@ final class audio_criteria {
         \stdClass $rec,
         \stdClass $instance,
         string $transcript,
-        ?int $usageuserid = null
+        ?int $usageuserid = null,
+        string $visualnote = ''
     ): array {
         $marked = self::marked($prompted);
         if (empty($marked) || (int) get_config('mod_presenterai', 'audioscoring') !== 1) {
@@ -106,7 +108,14 @@ final class audio_criteria {
         }
         $results = null;
         try {
-            $results = self::score_from_audio($marked, $rec, $instance, $transcript, $usageuserid ?? (int) $rec->userid);
+            $results = self::score_from_audio(
+                $marked,
+                $rec,
+                $instance,
+                $transcript,
+                $usageuserid ?? (int) $rec->userid,
+                $visualnote
+            );
         } catch (\Throwable $e) {
             $reason = $e instanceof \mod_presenterai\local\ai\ai_exception ? $e->reason : 'error';
             mtrace('PresenterAI scoring: recording ' . (int) $rec->id . ' audio criteria fell back to the transcript ('
@@ -195,6 +204,7 @@ final class audio_criteria {
      * @param \stdClass $instance The presenterai row.
      * @param string $transcript The transcript.
      * @param int $usageuserid Whom the spend is logged against.
+     * @param string $visualnote The vision note, or ''.
      * @return array|null The parsed results, or null when there's no client or no audio to send.
      */
     private static function score_from_audio(
@@ -202,7 +212,8 @@ final class audio_criteria {
         \stdClass $rec,
         \stdClass $instance,
         string $transcript,
-        int $usageuserid
+        int $usageuserid,
+        string $visualnote = ''
     ): ?array {
         $client = route_resolver::audio_client();
         if ($client === null || empty($rec->storagekey) && empty($rec->audiokey)) {
@@ -232,6 +243,7 @@ final class audio_criteria {
                 'level' => (string) ($instance->speakinglevel ?? ''),
                 'transcript' => $transcript,
                 'guidance' => (string) ($instance->scoringguidance ?? ''),
+                'visualnote' => $visualnote,
             ]);
             try {
                 $raw = $client->generate(

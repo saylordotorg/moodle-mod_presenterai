@@ -20,6 +20,7 @@ use mod_presenterai\local\ai\gemini_audio_client;
 use mod_presenterai\local\ai\http_client;
 use mod_presenterai\local\ai\route_resolver;
 use mod_presenterai\local\audio_criteria;
+use mod_presenterai\local\prompt_text;
 use mod_presenterai\local\rubric_manager;
 use mod_presenterai\local\score_manager;
 use mod_presenterai\local\scorer;
@@ -29,6 +30,7 @@ defined('MOODLE_INTERNAL') || die();
 
 global $CFG;
 require_once(__DIR__ . '/scorer_test.php');
+require_once(__DIR__ . '/video_vision_test.php');
 
 /**
  * Criteria judged from the recording's audio (0.9.0, D36), end to end through the scorer.
@@ -223,6 +225,77 @@ final class audio_criteria_test extends \advanced_testcase {
         $usage = $DB->get_record('presenterai_aiusage', ['recordingid' => $rec->id, 'action' => 'audio_score'], '*', MUST_EXIST);
         $this->assertSame(200, (int) $usage->audioseconds);
         $this->assertSame(1000 * 25 + 5000 * 50 + 120 * 150, (int) $usage->estmicrocents);
+    }
+
+    /**
+     * A video attempt with usable frames: the Delivery pass gets the vision note, fenced, so visible reading counts.
+     *
+     * @return void
+     */
+    public function test_delivery_gets_the_vision_note(): void {
+        $course = get_course($this->instance->course);
+        $instance = $this->getDataGenerator()->create_module('presenterai', [
+            'course' => $course->id, 'grade' => 100, 'ptype' => 'persuasive', 'preset' => 'persuasive', 'videovision' => 1,
+        ]);
+        $ctx = \context_module::instance($instance->cmid);
+        $note = 'In 10 of the 12 frames the speaker holds a sheet of paper and looks down at it.';
+        route_resolver::set_test_client(route_resolver::PURPOSE_VISION, video_vision_test::fake_client([json_encode([
+            'note' => $note, 'unusable_frames' => 0, 'confidence' => 'high',
+        ])]));
+        route_resolver::set_test_stt(scorer_test::fake_stt([]));
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, scorer_test::fake_client([$this->transcript_answer()]));
+        route_resolver::set_test_audio(new gemini_audio_client('k', 'gemini-3.1-flash-lite'));
+        http_client::set_test_handler(fn() => ['status' => 200, 'body' => json_encode([
+            'candidates' => [['content' => ['parts' => [['text' => json_encode(['criteria' => [
+                ['name' => 'Delivery', 'score' => 2, 'feedback' => 'You read from your notes.', 'assessed' => true],
+            ]])]]], 'finishReason' => 'STOP']],
+            'usageMetadata' => ['promptTokenCount' => 10, 'candidatesTokenCount' => 10],
+        ])]);
+
+        $keys = ['recording' => random_string(16) . '.webm', 'audio' => random_string(16) . '.ogg',
+            'frames' => random_string(16) . '.jpg'];
+        $rec = $this->gen->create_recording([
+            'presenteraiid' => $instance->id, 'userid' => $this->learner->id, 'mode' => 'video',
+            'storagekey' => $keys['recording'], 'audiokey' => $keys['audio'], 'frameskey' => $keys['frames'],
+            'durationseconds' => 200, 'transcript' => self::TRANSCRIPT,
+        ]);
+        $bodies = ['recording' => 'not really webm', 'audio' => 'not really ogg', 'frames' => video_vision_test::bright_sheet()];
+        foreach ($keys as $area => $name) {
+            get_file_storage()->create_file_from_string(['contextid' => $ctx->id, 'component' => 'mod_presenterai',
+                'filearea' => $area, 'itemid' => $rec->id, 'filepath' => '/', 'filename' => $name], $bodies[$area]);
+        }
+
+        $this->score((int) $rec->id);
+
+        $requests = http_client::last_requests();
+        $this->assertNotEmpty($requests, 'The audio pass was not called.');
+        $body = json_decode(end($requests)['body'], true);
+        $user = $body['contents'][0]['parts'][1]['text'];
+        $this->assertStringContainsString("<visual_evidence>\n" . $note, $user);
+        $this->assertStringContainsString(prompt_text::get('prompt:audio_visualnote'),
+            $body['systemInstruction']['parts'][0]['text']);
+    }
+
+    /**
+     * An audio-only attempt has no frames, so the Delivery pass gets no evidence block.
+     *
+     * @return void
+     */
+    public function test_audio_only_attempt_has_no_visual_block(): void {
+        route_resolver::set_test_stt(scorer_test::fake_stt([]));
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, scorer_test::fake_client([$this->transcript_answer()]));
+        route_resolver::set_test_audio(new gemini_audio_client('k', 'gemini-3.1-flash-lite'));
+        http_client::set_test_handler(fn() => ['status' => 200, 'body' => json_encode([
+            'candidates' => [['content' => ['parts' => [['text' => json_encode(['criteria' => [
+                ['name' => 'Delivery', 'score' => 4, 'feedback' => 'Clear.', 'assessed' => true],
+            ]])]]], 'finishReason' => 'STOP']],
+            'usageMetadata' => ['promptTokenCount' => 10, 'candidatesTokenCount' => 10],
+        ])]);
+        $rec = $this->recording();
+        $this->score((int) $rec->id);
+        $requests = http_client::last_requests();
+        $body = json_decode(end($requests)['body'], true);
+        $this->assertStringNotContainsString('visual_evidence', $body['contents'][0]['parts'][1]['text']);
     }
 
     /**

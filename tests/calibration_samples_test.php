@@ -915,6 +915,45 @@ final class calibration_samples_test extends \advanced_testcase {
     }
 
     /**
+     * A video sample with usable frames gives the Delivery pass the vision note, as an attempt does (1.0.1).
+     *
+     * @return void
+     */
+    public function test_video_sample_gives_delivery_the_vision_note(): void {
+        set_config('audioscoring', 1, 'mod_presenterai');
+        $this->use_video();
+        $this->use_rubric([
+            ['name' => 'Introduction', 'description' => 'd', 'max_score' => 5],
+            ['name' => 'Delivery', 'description' => 'd', 'max_score' => 5, 'audio' => true],
+            ['name' => 'Gestures', 'description' => 'Uses the hands.', 'max_score' => 5, 'visual' => true],
+        ]);
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, scorer_test::fake_client([
+            scorer_test::answer(['Introduction' => [3, true], 'Delivery' => [3, true], 'Gestures' => [3, true]]),
+        ]));
+        route_resolver::set_test_audio(new gemini_audio_client('k', 'gemini-3.1-flash-lite'));
+        http_client::set_test_handler(fn() => ['status' => 200, 'body' => json_encode([
+            'candidates' => [['content' => ['parts' => [['text' => json_encode(['criteria' => [
+                ['name' => 'Delivery', 'score' => 2, 'feedback' => 'You read your notes.', 'assessed' => true],
+            ]])]]], 'finishReason' => 'STOP']],
+            'usageMetadata' => ['promptTokenCount' => 600, 'candidatesTokenCount' => 20],
+        ])]);
+        $audiokey = random_string(16) . '.ogg';
+        $rec = $this->video_attempt(['audiokey' => $audiokey]);
+        get_file_storage()->create_file_from_string([
+            'contextid' => $this->ctx->id, 'component' => 'mod_presenterai', 'filearea' => 'audio',
+            'itemid' => $rec->id, 'filepath' => '/', 'filename' => $audiokey,
+        ], 'not really ogg');
+        $id = calibration_samples::add_attempt($this->instance, (int) $rec->id, (int) $this->teacher->id);
+
+        calibration_samples::score($id);
+
+        $requests = http_client::last_requests();
+        $this->assertNotEmpty($requests, 'The audio pass was not called.');
+        $body = json_decode(end($requests)['body'], true);
+        $this->assertStringContainsString("<visual_evidence>\n" . self::VISION_NOTE, $body['contents'][0]['parts'][1]['text']);
+    }
+
+    /**
      * A generated sample, and attempts without frames, opted out or recorded as audio, are scored as before:
      * no visual criterion, no vision call, and no visual key.
      *
