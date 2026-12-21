@@ -19,6 +19,7 @@ namespace mod_presenterai\output;
 use mod_presenterai\local\access;
 use mod_presenterai\local\ai\route_resolver;
 use mod_presenterai\local\calibration;
+use mod_presenterai\local\media_length;
 use mod_presenterai\local\score_manager;
 
 /**
@@ -144,6 +145,8 @@ final class grade_page implements \renderable, \templatable {
             'length' => attempt_row::duration((int) ($rec->durationseconds ?? 0)),
             'status' => $inreview ? get_string('status_awaitingreview', 'mod_presenterai') : attempt_row::status_label($rec),
             'inreview' => $inreview,
+            'toolongnote' => media_length::failed_too_long($rec, $this->instance)
+                ? get_string('grade_toolong', 'mod_presenterai') : '',
             'canrelease' => $inreview && access::may_grade($rec, $this->context, $this->viewerid),
             'mediaavailable' => attempt_row::has_media($rec),
             'watcharia' => get_string('grade_watch_aria', 'mod_presenterai', (object) [

@@ -16,13 +16,14 @@
 
 namespace mod_presenterai\task;
 
+use mod_presenterai\local\deck_cache;
 use mod_presenterai\local\deletion_warning;
 use mod_presenterai\local\recording_manager;
 use mod_presenterai\local\storage\fs_store;
 use mod_presenterai\local\storage\store_factory;
 
 /**
- * Hourly housekeeping for recordings: abandoned uploads, deletion warnings, retention, pruning.
+ * Hourly housekeeping for recordings: abandoned uploads, deletion warnings, retention, pruning, slide cache.
  *
  * A port of local_ai_course_assistant\task\soapbox_cleanup with the three
  * defects that file carried fixed, because each one deletes the wrong thing or
@@ -81,6 +82,18 @@ class cleanup extends \core\task\scheduled_task {
         $this->warn_upcoming_deletions($now);
         $this->apply_retention($now);
         $this->prune_stored_attempts();
+        $this->prune_deck_cache($now);
+    }
+
+    /**
+     * Step 5: remove rendered slide pages kept longer than deck_cache::MAX_AGE.
+     *
+     * @param int $now The run's notion of now.
+     * @return void
+     */
+    protected function prune_deck_cache(int $now): void {
+        $removed = deck_cache::prune($now);
+        mtrace("PresenterAI cleanup: {$removed} cached slide decks removed.");
     }
 
     /**

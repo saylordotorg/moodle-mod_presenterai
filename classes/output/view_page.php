@@ -20,6 +20,7 @@ use mod_presenterai\local\access;
 use mod_presenterai\local\ai\route_resolver;
 use mod_presenterai\local\config;
 use mod_presenterai\local\gradebook;
+use mod_presenterai\local\media_length;
 use mod_presenterai\local\recording_manager;
 use mod_presenterai\local\retention;
 use mod_presenterai\local\storage\store_factory;
@@ -218,6 +219,8 @@ final class view_page implements \renderable, \templatable {
      * @return array
      */
     private function card(?array $row): array {
+        global $DB;
+
         if ($row === null) {
             return ['hasattempt' => false, 'scoring' => false];
         }
@@ -230,6 +233,11 @@ final class view_page implements \renderable, \templatable {
         );
         $scoring = $pending === 'scoring';
         $ready = $statuscode === 'scored' && !$row['inreview'] && $row['hasfeedback'];
+        $toolong = false;
+        if ($statuscode === 'failed') {
+            $rec = $DB->get_record('presenterai_recording', ['id' => (int) $row['recid']], 'id, status, durationseconds');
+            $toolong = $rec && media_length::failed_too_long($rec, $this->instance);
+        }
         if ($scoring) {
             $status = get_string('card_status_scoring', 'mod_presenterai');
         } else if ($pending === 'waiting') {
@@ -246,7 +254,8 @@ final class view_page implements \renderable, \templatable {
             'heading' => get_string('card_heading', 'mod_presenterai', $row['recorded']),
             'status' => $status,
             'scoring' => $scoring,
-            'failed' => $statuscode === 'failed',
+            'failed' => $statuscode === 'failed' && !$toolong,
+            'toolong' => $toolong,
             'inreview' => $row['inreview'],
             'reviewnote' => $row['reviewnote'],
             'hasscore' => $row['hasscore'],

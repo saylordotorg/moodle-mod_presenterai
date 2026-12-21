@@ -20,6 +20,7 @@ use core_external\external_api;
 use mod_presenterai\external\begin_attempt;
 use mod_presenterai\external\render_deck;
 use mod_presenterai\external\start_upload;
+use mod_presenterai\local\deck_cache;
 use mod_presenterai\local\deck_renderer;
 use mod_presenterai\local\storage\fs_store;
 
@@ -34,6 +35,7 @@ use mod_presenterai\local\storage\fs_store;
  * @copyright  2026 Saylor Academy
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * @covers     \mod_presenterai\external\render_deck
+ * @covers     \mod_presenterai\local\deck_cache
  */
 final class external_render_deck_test extends \advanced_testcase {
     /** @var \stdClass The course. */
@@ -188,5 +190,49 @@ final class external_render_deck_test extends \advanced_testcase {
         $this->assertTrue($result['available']);
         $this->assertSame(1, $result['pagecount']);
         $this->assertStringStartsWith('data:image/png;base64,', $result['pages'][0]);
+    }
+
+    /**
+     * A second request reads the cache, and a deck not yet cached is busy while the learner's render lock is held.
+     *
+     * @return void
+     */
+    public function test_cached_and_busy(): void {
+        global $CFG;
+
+        remove_dir($CFG->localcachedir . '/' . deck_cache::DIR);
+        $runs = 0;
+        deck_renderer::set_test_runner(function (array $argv) use (&$runs): bool {
+            $runs++;
+            foreach ($argv as $arg) {
+                if (str_starts_with($arg, '-sOutputFile=')) {
+                    file_put_contents(str_replace('%d', '1', substr($arg, strlen('-sOutputFile='))), 'png');
+                }
+            }
+            return true;
+        });
+        try {
+            $recordingid = $this->attempt_with_deck();
+            $first = external_api::clean_returnvalue(render_deck::execute_returns(), render_deck::execute($recordingid));
+            $second = external_api::clean_returnvalue(render_deck::execute_returns(), render_deck::execute($recordingid));
+            $this->assertSame(1, $runs, 'Ghostscript ran again for the same deck.');
+            $this->assertSame(1, $first['pagecount']);
+            $this->assertSame($first, $second);
+
+            remove_dir($CFG->localcachedir . '/' . deck_cache::DIR);
+            $lock = deck_cache::lock_factory()->get_lock('user_' . $this->alice->id, 0);
+            $this->assertNotFalse($lock);
+            try {
+                render_deck::execute($recordingid);
+                $this->fail('A busy render was not reported.');
+            } catch (\moodle_exception $e) {
+                $this->assertSame('error:deckbusy', $e->errorcode);
+            } finally {
+                $lock->release();
+            }
+            $this->assertSame(1, $runs);
+        } finally {
+            deck_renderer::set_test_runner(null);
+        }
     }
 }

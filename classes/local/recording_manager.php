@@ -1040,10 +1040,9 @@ final class recording_manager {
             }
         }
 
-        $maxseconds = (int) ($instance->maxseconds ?? 0);
-        $configmax = config::max_recording_seconds();
-        $limit = ($maxseconds > 0 ? min($maxseconds, $configmax) : $configmax) + 60;
-        $duration = max(0, min($durationseconds, $limit));
+        // The browser's figure, clamped. Scoring measures the file itself
+        // before any AI call and corrects this when it differs (media_length).
+        $duration = max(0, min($durationseconds, media_length::limit_seconds($instance)));
 
         $now = time();
         $DB->update_record('presenterai_recording', (object) [

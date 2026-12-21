@@ -51,6 +51,9 @@ class gemini_audio_client {
     /** @var int Seconds one call may take. */
     public const TIMEOUT = 180;
 
+    /** @var int Audio tokens Gemini counts for each second of audio, whatever the file's bitrate. */
+    public const AUDIO_TOKENS_PER_SECOND = 32;
+
     /** @var string The API key. */
     private string $apikey;
 

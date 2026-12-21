@@ -21,6 +21,7 @@ use core_external\external_function_parameters;
 use core_external\external_multiple_structure;
 use core_external\external_single_structure;
 use core_external\external_value;
+use mod_presenterai\local\deck_cache;
 use mod_presenterai\local\deck_renderer;
 use mod_presenterai\local\recording_manager;
 use mod_presenterai\local\storage\store_factory;
@@ -30,7 +31,8 @@ use mod_presenterai\local\storage\store_factory;
  *
  * A port of the old speech tool's soapbox_render_deck, with the deck named by the row
  * rather than by a key the browser sends, so there is no key to validate.
- * Pages are returned as data URIs and not stored; phase 5 caches them.
+ * Pages are returned as data URIs, rendered once and then read from
+ * deck_cache.
  *
  * @package    mod_presenterai
  * @copyright  2026 Saylor Academy
@@ -90,7 +92,12 @@ class render_deck extends external_api {
         if ($path === null) {
             throw new \moodle_exception('error:nodeck', 'mod_presenterai');
         }
-        $pages = deck_renderer::render_to_datauris($path);
+        $pages = deck_cache::pages($path, (int) $USER->id);
+        if ($pages === null) {
+            // This learner already has a deck rendering. Waiting longer would
+            // hold another PHP worker, so the browser is told to try again.
+            throw new \moodle_exception('error:deckbusy', 'mod_presenterai');
+        }
 
         return ['available' => true, 'pagecount' => count($pages), 'pages' => $pages];
     }

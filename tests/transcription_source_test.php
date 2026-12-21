@@ -127,6 +127,11 @@ final class transcription_source_test extends \advanced_testcase {
      */
     private static function runner(array $segments, array &$calls, int $failfirst = 0): callable {
         return function (array $args) use ($segments, &$calls, &$failfirst): int {
+            if (in_array('-progress', $args, true)) {
+                // The length check (media_length), not a cut: it can't read
+                // these fake bytes either, so the length is unknown.
+                return 1;
+            }
             $calls[] = $args;
             if ($failfirst-- > 0) {
                 return 1;

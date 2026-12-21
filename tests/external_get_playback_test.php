@@ -21,6 +21,8 @@ use mod_presenterai\external\begin_attempt;
 use mod_presenterai\external\finalize_recording;
 use mod_presenterai\external\get_playback;
 use mod_presenterai\external\start_upload;
+use mod_presenterai\local\deck_cache;
+use mod_presenterai\local\deck_renderer;
 use mod_presenterai\local\storage\fs_store;
 
 /**
@@ -150,6 +152,66 @@ final class external_get_playback_test extends \advanced_testcase {
             $this->fail('An attempt still uploading was offered for playback.');
         } catch (\moodle_exception $e) {
             $this->assertSame('error:recordingnotfound', $e->errorcode);
+        }
+    }
+
+    /**
+     * Slides come from the cache, and a busy render plays without them.
+     *
+     * @return void
+     */
+    public function test_slides_cached_and_busy(): void {
+        global $CFG;
+
+        remove_dir($CFG->localcachedir . '/' . deck_cache::DIR);
+        $runs = 0;
+        deck_renderer::set_test_runner(function (array $argv) use (&$runs): bool {
+            $runs++;
+            foreach ($argv as $arg) {
+                if (str_starts_with($arg, '-sOutputFile=')) {
+                    file_put_contents(str_replace('%d', '1', substr($arg, strlen('-sOutputFile='))), 'png');
+                }
+            }
+            return true;
+        });
+        $rec = $this->getDataGenerator()->get_plugin_generator('mod_presenterai')->create_recording([
+            'presenteraiid' => $this->instance->id,
+            'userid' => $this->alice->id,
+            'storagekey' => 'a.webm',
+            'deckkey' => 'a.pdf',
+            'slidetimeline' => '[{"t":0,"i":0}]',
+        ]);
+        $context = \context_module::instance($this->instance->cmid);
+        foreach (['recording' => ['a.webm', 'recorded-bytes'], 'deck' => ['a.pdf', '%PDF-1.4 deck']] as $area => [$name, $bytes]) {
+            get_file_storage()->create_file_from_string([
+                'contextid' => $context->id,
+                'component' => 'mod_presenterai',
+                'filearea' => $area,
+                'itemid' => $rec->id,
+                'filepath' => '/',
+                'filename' => $name,
+            ], $bytes);
+        }
+        $this->setUser($this->alice);
+        try {
+            $lock = deck_cache::lock_factory()->get_lock('user_' . $this->alice->id, 0);
+            $this->assertNotFalse($lock);
+            try {
+                $busy = external_api::clean_returnvalue(get_playback::execute_returns(), get_playback::execute((int) $rec->id));
+            } finally {
+                $lock->release();
+            }
+            $this->assertTrue($busy['mediaavailable']);
+            $this->assertSame([], $busy['pages']);
+            $this->assertSame(0, $runs);
+
+            $first = get_playback::execute((int) $rec->id);
+            $second = get_playback::execute((int) $rec->id);
+            $this->assertCount(1, $first['pages']);
+            $this->assertSame($first['pages'], $second['pages']);
+            $this->assertSame(1, $runs, 'Ghostscript ran again for the same deck.');
+        } finally {
+            deck_renderer::set_test_runner(null);
         }
     }
 }
