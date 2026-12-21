@@ -118,8 +118,9 @@ final class grade_page_test extends \advanced_testcase {
 
         $this->assertSame([
             'rootid', 'cmid', 'recordingid', 'learnername', 'attemptlabel', 'recorded', 'length', 'status',
-            'inreview', 'canrelease', 'mediaavailable', 'watcharia', 'hastranscript', 'transcript', 'transcriptempty', 'showvisual',
-            'hasvisual', 'visualevidence', 'visualempty', 'canrescore', 'rescorenomedia', 'rescoreurl', 'sesskey',
+            'inreview', 'toolongnote', 'canrelease', 'mediaavailable', 'watcharia', 'hastranscript', 'transcript',
+            'transcriptempty', 'showvisual', 'hasvisual', 'visualevidence', 'visualempty', 'canrescore', 'rescorenomedia',
+            'rescoreurl', 'sesskey',
             'hasadjustments', 'adjustmentsheading', 'adjustments', 'form', 'reporturl', 'total',
         ], array_keys($data));
 
@@ -141,6 +142,22 @@ final class grade_page_test extends \advanced_testcase {
         $this->assertSame('<form></form>', $data['form']);
         $this->assertStringContainsString('/mod/presenterai/report.php?id=' . $this->cm->id, $data['reporturl']);
         $this->assertSame(['label' => get_string('grade_total_none', 'mod_presenterai')], $data['total']);
+    }
+
+    /**
+     * A failed attempt measured longer than the activity allows tells the grader why (1.0.0).
+     *
+     * @return void
+     */
+    public function test_too_long_note(): void {
+        $limit = \mod_presenterai\local\media_length::limit_seconds($this->instance);
+        $teacherid = (int) $this->teacher->id;
+        $this->assertSame('', $this->export($this->recording(['status' => 'failed']), $teacherid)['toolongnote']);
+        $this->assertSame('', $this->export($this->recording(['durationseconds' => $limit + 5]), $teacherid)['toolongnote']);
+
+        $rec = $this->recording(['status' => 'failed', 'durationseconds' => $limit + 5]);
+        $data = $this->export($rec, (int) $this->teacher->id);
+        $this->assertSame(get_string('grade_toolong', 'mod_presenterai'), $data['toolongnote']);
     }
 
     /**

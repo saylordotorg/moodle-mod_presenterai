@@ -16,6 +16,7 @@
 
 namespace mod_presenterai\local;
 
+use mod_presenterai\local\ai\ai_exception;
 use mod_presenterai\local\ai\gemini_audio_client;
 use mod_presenterai\local\ai\json_parser;
 use mod_presenterai\local\ai\route_resolver;
@@ -207,7 +208,19 @@ final class audio_criteria {
         if ($client === null || empty($rec->storagekey) && empty($rec->audiokey)) {
             return null;
         }
-        $prepared = transcription_source::prepare($rec, gemini_audio_client::MAX_INLINE_BYTES);
+        try {
+            $prepared = transcription_source::prepare(
+                $rec,
+                gemini_audio_client::MAX_INLINE_BYTES,
+                media_length::limit_seconds($instance)
+            );
+        } catch (ai_exception $e) {
+            if ($e->reason === ai_exception::TOO_LONG) {
+                media_length::correct($rec, $e->seconds, true);
+            }
+            throw $e;
+        }
+        media_length::correct($rec, $prepared['seconds']);
         try {
             $isaudio = $prepared['source'] !== transcription_source::SOURCE_RECORDING || (string) ($rec->mode ?? '') === 'audio';
             if (!$isaudio || count($prepared['files']) !== 1) {

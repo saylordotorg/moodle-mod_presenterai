@@ -69,6 +69,9 @@ final class deck_renderer {
     /** @var string The bytes every PDF starts with. */
     private const PDF_MAGIC = '%PDF-';
 
+    /** @var callable|null The Ghostscript runner, tests only: fn(string[] $argv): bool success. */
+    private static $testrunner = null;
+
     /**
      * Whether Ghostscript is configured and executable.
      *
@@ -76,6 +79,9 @@ final class deck_renderer {
      */
     public static function is_available(): bool {
         global $CFG;
+        if (self::$testrunner !== null) {
+            return true;
+        }
         $gs = (string) ($CFG->pathtogs ?? '');
         return $gs !== '' && file_is_executable($gs);
     }
@@ -209,19 +215,27 @@ final class deck_renderer {
     /**
      * Render a PDF to page images encoded as data URIs.
      *
-     * The phase 1 transport for the slide viewer, and a costly one: every call
-     * re-runs Ghostscript and returns megabytes of base64 in a JSON response.
-     * Phase 5 replaces it with a cached deckpage file area served as
-     * pluginfile URLs (plan section 8).
+     * Every call runs Ghostscript. The web services go through deck_cache,
+     * which renders a deck once and reads the pages from its cache after.
      *
      * @param string $pdfpath Local path to the PDF.
      * @param int $maxpages Pages to render, clamped to [1, MAX_PAGES].
      * @return string[] One "data:image/png;base64,..." string per page, in order.
      */
     public static function render_to_datauris(string $pdfpath, int $maxpages = self::MAX_PAGES): array {
+        return self::encode_datauris(self::render($pdfpath, $maxpages));
+    }
+
+    /**
+     * Page images encoded as data URIs, no more than MAX_TOTAL_BYTES of them.
+     *
+     * @param string[] $files PNG paths, in page order.
+     * @return string[] One "data:image/png;base64,..." string per page, in order.
+     */
+    public static function encode_datauris(array $files): array {
         $uris = [];
         $total = 0;
-        foreach (self::render($pdfpath, $maxpages) as $file) {
+        foreach ($files as $file) {
             // Stop before reading a page that would take the deck past the cap,
             // and return the pages before it, as a render that stopped early does.
             $total += (int) filesize($file);
@@ -331,6 +345,9 @@ final class deck_renderer {
      * @return bool True when the process exited with status 0 in time.
      */
     private static function run(array $argv, int $timeout): bool {
+        if (self::$testrunner !== null) {
+            return (bool) (self::$testrunner)($argv);
+        }
         $descriptors = [
             0 => ['pipe', 'r'],
             1 => ['pipe', 'w'],
@@ -387,5 +404,21 @@ final class deck_renderer {
             return false;
         }
         return true;
+    }
+
+    /**
+     * Stand in for Ghostscript (tests only). The runner is given the argument
+     * vector and returns whether it succeeded; it writes whatever files it
+     * means Ghostscript to have written. While one is set, is_available() says
+     * yes. Null removes it.
+     *
+     * @param callable|null $runner The runner.
+     * @return void
+     */
+    public static function set_test_runner(?callable $runner): void {
+        if (!defined('PHPUNIT_TEST') || !PHPUNIT_TEST) {
+            throw new \coding_exception('deck_renderer::set_test_runner() is for unit tests only');
+        }
+        self::$testrunner = $runner;
     }
 }

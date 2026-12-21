@@ -493,6 +493,30 @@ final class recording_manager_test extends \advanced_testcase {
     }
 
     /**
+     * finalize clamps the browser's length to the activity's limit plus a minute, as before 1.0.0.
+     *
+     * @return void
+     */
+    public function test_finalize_clamps_the_claimed_length(): void {
+        global $DB;
+
+        $DB->set_field('presenterai', 'maxseconds', 300, ['id' => $this->instance->id]);
+        $this->instance->maxseconds = 300;
+        $this->assertSame(360, \mod_presenterai\local\media_length::limit_seconds($this->instance));
+
+        $rec = $this->begin();
+        $this->send($rec, 'recording', str_repeat('presentation-', 40));
+        $done = recording_manager::finalize($rec, $this->instance, $this->course, $this->context, 0, 100000, '');
+        $this->assertSame(360, (int) $done->durationseconds);
+
+        // The site ceiling caps an activity limit above it, and 0 means the site ceiling.
+        set_config('maxrecordingseconds', 200, 'mod_presenterai');
+        $this->assertSame(260, \mod_presenterai\local\media_length::limit_seconds($this->instance));
+        $this->instance->maxseconds = 0;
+        $this->assertSame(260, \mod_presenterai\local\media_length::limit_seconds($this->instance));
+    }
+
+    /**
      * The full round trip: chunks in, finalize, a stored file and a counted attempt.
      *
      * @return void

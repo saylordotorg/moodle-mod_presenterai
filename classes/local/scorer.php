@@ -20,6 +20,7 @@ use mod_presenterai\local\ai\ai_exception;
 use mod_presenterai\local\ai\client_interface;
 use mod_presenterai\local\ai\gemini_audio_client;
 use mod_presenterai\local\ai\gemini_client;
+use mod_presenterai\local\ai\gemini_stt_client;
 use mod_presenterai\local\ai\json_parser;
 use mod_presenterai\local\ai\rate_limiter;
 use mod_presenterai\local\ai\route_resolver;
@@ -833,7 +834,12 @@ final class scorer {
      * not). The transcript is saved as soon as it's back, so a later failure
      * doesn't throw away what transcription cost.
      *
-     * @param \stdClass $rec The recording row, whose transcript is updated in place.
+     * A recording longer than the activity allows fails with too_long: the
+     * file is measured before any call, and on Gemini the audio tokens it
+     * counted are checked after the call, for a file whose container lies.
+     * Either way the row's length is corrected to the measure.
+     *
+     * @param \stdClass $rec The recording row, whose transcript and length are updated in place.
      * @param \stdClass $instance The presenterai row.
      * @return string The transcript.
      */
@@ -847,6 +853,7 @@ final class scorer {
         if (empty($rec->storagekey)) {
             throw new ai_exception('bad_response', false, 'The media is gone and there is no transcript.');
         }
+        $maxseconds = media_length::limit_seconds($instance);
 
         $stt = route_resolver::stt();
         if ($stt === null) {
@@ -866,9 +873,19 @@ final class scorer {
         } else if ($stt->route() === 'gemini') {
             $limit = gemini_audio_client::MAX_INLINE_BYTES;
         }
-        $prepared = transcription_source::prepare($rec, $limit);
+        try {
+            $prepared = transcription_source::prepare($rec, $limit, $maxseconds);
+        } catch (ai_exception $e) {
+            if ($e->reason === ai_exception::TOO_LONG) {
+                media_length::correct($rec, $e->seconds, true);
+            }
+            throw $e;
+        }
+        media_length::correct($rec, $prepared['seconds']);
         $texts = [];
         $model = $stt->model();
+        // Summed over the segments: usage::record() alone sees only the last call.
+        $tokens = ['prompttokens' => 0, 'completiontokens' => 0, 'audiotokens' => 0];
         try {
             foreach ($prepared['files'] as $file) {
                 // The audio track is stored as WebM and labelled video/webm; it's audio.
@@ -876,6 +893,12 @@ final class scorer {
                     ? gemini_audio_client::audio_mime($file['mime'])
                     : $file['mime'];
                 $result = $stt->transcribe($file['path'], $mime);
+                if ($stt instanceof gemini_stt_client) {
+                    $last = $stt->last_usage();
+                    foreach (array_keys($tokens) as $key) {
+                        $tokens[$key] += (int) ($last[$key] ?? 0);
+                    }
+                }
                 $model = (string) ($result['model'] ?? $model);
                 $text = trim((string) ($result['text'] ?? ''));
                 if ($text !== '') {
@@ -887,11 +910,36 @@ final class scorer {
                 remove_dir($prepared['workdir']);
             }
         }
-        usage::record($stt, usage::ACTION_TRANSCRIBE, (int) $instance->id, (int) $rec->id, $userid, [
+
+        // The backstop for a file whose container lies about its length:
+        // Gemini counts a fixed number of audio tokens per second of what it
+        // heard. The spend has happened, so it is logged first; the transcript
+        // isn't saved, so nothing else is paid for on this attempt.
+        $heard = $tokens['audiotokens'] > 0
+            ? (int) ceil($tokens['audiotokens'] / gemini_audio_client::AUDIO_TOKENS_PER_SECOND)
+            : null;
+        $toolong = $heard !== null && $heard > $maxseconds;
+        if ($toolong || $prepared['seconds'] === null) {
+            media_length::correct($rec, $heard, $toolong);
+        }
+        $extra = [
             'route' => $stt->route(),
             'model' => $model,
             'audioseconds' => (int) ($rec->durationseconds ?? 0),
-        ]);
+        ];
+        if ($stt instanceof gemini_stt_client) {
+            $extra += $tokens;
+        }
+        usage::record($stt, usage::ACTION_TRANSCRIBE, (int) $instance->id, (int) $rec->id, $userid, $extra);
+        if ($toolong) {
+            $e = ai_exception::for_reason(
+                ai_exception::TOO_LONG,
+                'Gemini counted ' . $tokens['audiotokens'] . ' audio tokens, about ' . $heard . ' seconds, over the '
+                    . $maxseconds . ' second limit'
+            );
+            $e->seconds = $heard;
+            throw $e;
+        }
 
         // Segments are joined in the order they were cut.
         $transcript = trim(implode(' ', $texts));
