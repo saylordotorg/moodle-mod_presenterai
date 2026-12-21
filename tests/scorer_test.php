@@ -1692,6 +1692,47 @@ final class scorer_test extends \advanced_testcase {
     }
 
     /**
+     * A failed call logs the provider's own error text, with any key removed, not only the reason code.
+     *
+     * @return void
+     */
+    public function test_failure_logs_provider_error_text(): void {
+        route_resolver::set_test_stt(self::fake_stt([]));
+        $key = 'AIzaSyFAKEFAKEFAKEFAKEFAKEFAKEFAKE12345';
+        $client = self::fake_gemini([
+            ai_exception::for_reason(ai_exception::BILLING,
+                'HTTP 402: RESOURCE_EXHAUSTED: Your prepayment credits are depleted. key=' . $key . str_repeat(' x', 400)),
+        ]);
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
+        $rec = $this->recording_with_media(['transcript' => self::TRANSCRIPT]);
+        $out = $this->score((int) $rec->id);
+        $this->assertSame('failed', $this->reload((int) $rec->id)->status);
+        $this->assertStringContainsString('was not scored (billing)', $out);
+        $this->assertStringContainsString('HTTP 402: RESOURCE_EXHAUSTED: Your prepayment credits are depleted.', $out);
+        $this->assertStringNotContainsString($key, $out);
+        $this->assertStringContainsString('[key]', $out);
+        $line = array_values(array_filter(explode("\n", $out), fn($l) => str_contains($l, 'was not scored')))[0];
+        $this->assertLessThan(600, strlen($line));
+    }
+
+    /**
+     * A reply that did not parse may carry the model's text, which can quote the learner, so it is not logged.
+     *
+     * @return void
+     */
+    public function test_failure_does_not_log_model_output(): void {
+        route_resolver::set_test_stt(self::fake_stt([]));
+        $client = self::fake_gemini([
+            ai_exception::for_reason(ai_exception::BAD_RESPONSE, 'Unrecognised response: the learner said PRIVATEWORDS'),
+        ]);
+        route_resolver::set_test_client(route_resolver::PURPOSE_SCORE, $client);
+        $rec = $this->recording_with_media(['transcript' => self::TRANSCRIPT]);
+        $out = $this->score((int) $rec->id);
+        $this->assertStringContainsString('was not scored (bad_response).', $out);
+        $this->assertStringNotContainsString('PRIVATEWORDS', $out);
+    }
+
+    /**
      * When the retry fails too there is one last call at the model default (D40).
      *
      * If that fails, its failure is handled as any scoring failure is.

@@ -167,6 +167,34 @@ final class ai_http_client_test extends \advanced_testcase {
     }
 
     /**
+     * Out-of-credit answers are billing failures, which a retry will not fix.
+     *
+     * @return void
+     */
+    public function test_billing_statuses(): void {
+        $cases = [
+            [402, 'RESOURCE_EXHAUSTED: Your prepayment credits are depleted.'],
+            [429, 'RESOURCE_EXHAUSTED: Your prepayment credits are depleted.'],
+            [403, 'PERMISSION_DENIED: This API method requires billing to be enabled.'],
+        ];
+        foreach ($cases as [$status, $detail]) {
+            try {
+                http_client::raise_for_status($status, $detail);
+                $this->fail('Expected an exception');
+            } catch (ai_exception $e) {
+                $this->assertSame(ai_exception::BILLING, $e->reason, "HTTP $status");
+                $this->assertFalse($e->transient);
+                $this->assertStringContainsString($detail, $e->debuginfo);
+            }
+        }
+        try {
+            http_client::raise_for_status(429, 'RESOURCE_EXHAUSTED: Quota exceeded for requests per minute.');
+        } catch (ai_exception $e) {
+            $this->assertSame(ai_exception::HTTP_429, $e->reason);
+        }
+    }
+
+    /**
      * Status to reason table.
      *
      * @return array

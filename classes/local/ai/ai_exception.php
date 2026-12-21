@@ -76,6 +76,9 @@ class ai_exception extends \moodle_exception {
     /** @var string The recording is longer than its activity allows (measured, or counted by the provider). */
     public const TOO_LONG = 'too_long';
 
+    /** @var string The provider account is out of credit or has no billing; only an admin can fix it, so never retried. */
+    public const BILLING = 'billing';
+
     /** @var string[] The reasons worth retrying. */
     public const TRANSIENT_REASONS = [
         self::RATE_LIMITED, self::HTTP_429, self::HTTP_5XX, self::TIMEOUT, self::NETWORK,

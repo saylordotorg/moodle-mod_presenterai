@@ -158,7 +158,7 @@ final class scorer {
                 mtrace('PresenterAI scoring: recording ' . (int) $rec->id . ' is rate limited; queued again.');
                 return;
             }
-            self::fail($rec, $e->reason);
+            self::fail($rec, $e->reason, (string) $e->debuginfo);
         } catch (\Throwable $e) {
             self::fail($rec, self::short_class($e));
         }
@@ -992,6 +992,13 @@ final class scorer {
         return (string) $DB->get_field('presenterai_topic', 'title', ['id' => (int) $rec->topicid]);
     }
 
+    /** @var string[] Failure reasons whose detail is the provider's error text, safe to log (see fail()). */
+    private const LOGGED_DETAIL_REASONS = [
+        ai_exception::BILLING, ai_exception::HTTP_4XX, ai_exception::HTTP_429, ai_exception::HTTP_5XX,
+        ai_exception::TOO_LARGE, ai_exception::NETWORK, ai_exception::TIMEOUT, ai_exception::UNSAFE_ENDPOINT,
+        ai_exception::CORE_DISABLED, ai_exception::NOT_CONFIGURED,
+    ];
+
     /**
      * Mark the row failed, unless something else has scored it.
      *
@@ -1001,16 +1008,29 @@ final class scorer {
      *
      * @param \stdClass $rec The recording row.
      * @param string $reason A short reason for the log. Never a key, URL or transcript.
+     * @param string $detail The provider's error text (ai_exception debuginfo), logged with keys
+     *     redacted and cut to 400 characters. Never learner content.
      * @return void
      */
-    private static function fail(\stdClass $rec, string $reason): void {
+    private static function fail(\stdClass $rec, string $reason, string $detail = ''): void {
         if (score_manager::current_score((int) $rec->id) !== null) {
             self::set_status($rec, score_manager::RECORDING_STATUS_SCORED);
         } else {
             self::set_status($rec, recording_manager::STATUS_FAILED);
         }
         $reason = clean_param($reason, PARAM_ALPHANUMEXT);
-        mtrace('PresenterAI scoring: recording ' . (int) $rec->id . ' was not scored (' . $reason . ').');
+        // The provider's own words say why (HTTP 402 out of credit, a revoked key, a
+        // retired model); the reason code alone does not. Only failures that came
+        // from an HTTP status or the transport carry them: a reply that did not
+        // parse may hold the model's text, which can quote the learner. Keys are
+        // redacted again here in case a client let one through.
+        if (!in_array($reason, self::LOGGED_DETAIL_REASONS, true)) {
+            $detail = '';
+        }
+        $detail = trim(preg_replace('/AIza[0-9A-Za-z_\-]{20,}|sk-[0-9A-Za-z_\-]{20,}/', '[key]', $detail) ?? '');
+        $detail = \core_text::substr(clean_param($detail, PARAM_NOTAGS), 0, 400);
+        mtrace('PresenterAI scoring: recording ' . (int) $rec->id . ' was not scored (' . $reason . ')'
+            . ($detail !== '' ? ': ' . $detail : '') . '.');
     }
 
     /**

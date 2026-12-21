@@ -112,7 +112,9 @@ class http_client {
      *
      * 429 is http_429 and 500 to 599 (Anthropic's 529 overloaded among them)
      * is http_5xx, both transient; 413 is too_large and any other status is
-     * http_4xx, neither of which is. A transport level status of 0 is a network failure.
+     * http_4xx, neither of which is. 402, and a 403 or 429 whose message is
+     * about prepaid credit or billing, is billing: the account is out of
+     * money, which no retry fixes. A transport level status of 0 is a network failure.
      *
      * @param int $status The HTTP status.
      * @param string $debuginfo The provider's error message; never a key.
@@ -124,6 +126,9 @@ class http_client {
             return;
         }
         $detail = 'HTTP ' . $status . ($debuginfo !== '' ? ': ' . $debuginfo : '');
+        if ($status === 402 || (in_array($status, [403, 429], true) && preg_match('/prepay|billing/i', $debuginfo))) {
+            throw ai_exception::for_reason(ai_exception::BILLING, $detail);
+        }
         if ($status === 429) {
             throw ai_exception::for_reason(ai_exception::HTTP_429, $detail);
         }
