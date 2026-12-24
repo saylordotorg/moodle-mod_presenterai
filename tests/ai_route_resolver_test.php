@@ -18,6 +18,7 @@ namespace mod_presenterai;
 
 use mod_presenterai\local\ai\client_interface;
 use mod_presenterai\local\ai\core_ai_client;
+use mod_presenterai\local\ai\http_client;
 use mod_presenterai\local\ai\route_resolver;
 use mod_presenterai\local\ai\stt_client;
 use mod_presenterai\local\ai\stt_interface;
@@ -42,7 +43,7 @@ final class ai_route_resolver_test extends \advanced_testcase {
         parent::setUp();
         $this->resetAfterTest();
         foreach (
-            ['airoute', 'claudeapikey', 'openaiapikey', 'geminiapikey', 'compatibleapikey', 'compatibleendpoint',
+            ['airoute', 'claudeapikey', 'openaiapikey', 'geminiapikey', 'geminibaseurl', 'compatibleapikey', 'compatibleendpoint',
                 'compatiblemodel', 'compatiblejudgemodel', 'sttendpoint', 'sttapikey', 'sttmodel'] as $name
         ) {
             unset_config($name, 'mod_presenterai');
@@ -462,5 +463,77 @@ final class ai_route_resolver_test extends \advanced_testcase {
         route_resolver::reset_test_doubles();
         $this->assertSame('openai', route_resolver::client_for(route_resolver::PURPOSE_VISION)->route());
         $this->assertNotNull(route_resolver::stt());
+    }
+
+    /**
+     * The optional Gemini address moves every Gemini call (scoring and vision chat, transcription, audio
+     * scoring) to the admin's own gateway, and blank keeps Google's addresses.
+     *
+     * @covers \mod_presenterai\local\ai\route_resolver::gemini_base
+     * @return void
+     */
+    public function test_gemini_address_setting(): void {
+        set_config('airoute', 'gemini', 'mod_presenterai');
+        set_config('geminiapikey', 'g', 'mod_presenterai');
+        set_config('sttroute', 'gemini', 'mod_presenterai');
+        set_config('audioscoring', 1, 'mod_presenterai');
+        $google = 'https://generativelanguage.googleapis.com/v1beta';
+        $purposes = [route_resolver::PURPOSE_SCORE, route_resolver::PURPOSE_VISION];
+
+        // Blank, unset or only spaces: Google's own addresses, as before the setting existed.
+        foreach ([null, '', '   '] as $blank) {
+            if ($blank === null) {
+                unset_config('geminibaseurl', 'mod_presenterai');
+            } else {
+                set_config('geminibaseurl', $blank, 'mod_presenterai');
+            }
+            $this->assertSame('', route_resolver::gemini_base());
+            foreach ($purposes as $purpose) {
+                $this->assertSame($google . '/openai/chat/completions', route_resolver::client_for($purpose)->endpoint());
+            }
+            $this->assertSame(
+                $google . '/models/gemini-3.1-flash-lite:generateContent',
+                route_resolver::audio_client()->endpoint()
+            );
+        }
+
+        // Set: the address stands in for Google's ".../v1beta", with or without a trailing slash.
+        foreach (['https://gateway.example.org/v1beta', ' https://gateway.example.org/v1beta/ '] as $address) {
+            set_config('geminibaseurl', $address, 'mod_presenterai');
+            $this->assertSame('https://gateway.example.org/v1beta', route_resolver::gemini_base());
+            foreach ($purposes as $purpose) {
+                $client = route_resolver::client_for($purpose);
+                $this->assertSame('https://gateway.example.org/v1beta/openai/chat/completions', $client->endpoint());
+                $this->assertSame('gemini', $client->route(), 'Still the Gemini route, so a calibration keeps applying.');
+            }
+            $this->assertSame(
+                'https://gateway.example.org/v1beta/models/gemini-3.1-flash-lite:generateContent',
+                route_resolver::audio_client()->endpoint()
+            );
+        }
+
+        // Transcription goes there too, with the key in the same header.
+        http_client::set_test_handler(fn() => [
+            'status' => 200,
+            'body' => json_encode(['candidates' => [['content' => ['parts' => [['text' => 'hello']]]]]]),
+        ]);
+        $file = make_request_directory() . '/a.webm';
+        file_put_contents($file, 'audio');
+        route_resolver::stt()->transcribe($file, 'video/webm');
+        $request = http_client::last_requests()[0];
+        $this->assertSame(
+            'https://gateway.example.org/v1beta/models/gemini-3.1-flash-lite:generateContent',
+            $request['url']
+        );
+        $this->assertContains('x-goog-api-key: g', $request['headers']);
+        http_client::set_test_handler(null);
+
+        // The other routes never use it.
+        set_config('airoute', 'openai', 'mod_presenterai');
+        set_config('openaiapikey', 'o', 'mod_presenterai');
+        $this->assertStringStartsWith(
+            'https://api.openai.com/',
+            route_resolver::client_for(route_resolver::PURPOSE_SCORE)->endpoint()
+        );
     }
 }
