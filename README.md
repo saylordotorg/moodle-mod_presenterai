@@ -2,7 +2,13 @@
 
 An activity module in which a learner records a video or audio presentation in the browser, optionally presents a PDF slide deck while speaking, and receives a transcript, a rubric score and written per criterion feedback.
 
-> **Status: v1.0.0 (stable).** It's English only for now. 0.5.0 added the importer for SOLA's old speech tool (a command line tool, see [the runbook](docs/MIGRATION-RUNBOOK.md)). 0.5.1 stores the S3 secret encrypted. 0.5.2 answers the Moodle plugins directory review: a LICENSE file, explicit capability checks, stricter parameter types and database calls, and the model prompts and rubric defaults read through Moodle's string API. 0.5.3 keeps developer-only files out of the release ZIP and takes a developer's local paths out of the design docs. Releases, each with a ZIP and notes, are on the [releases page](https://github.com/saylordotorg/moodle-mod_presenterai/releases).
+> **Status: v1.0.1 (stable).** It's English only for now. 0.5.0 added the importer for SOLA's old speech tool (a command line tool, see [the runbook](docs/MIGRATION-RUNBOOK.md)). 0.5.1 stores the S3 secret encrypted. 0.5.2 answers the Moodle plugins directory review: a LICENSE file, explicit capability checks, stricter parameter types and database calls, and the model prompts and rubric defaults read through Moodle's string API. 0.5.3 keeps developer-only files out of the release ZIP and takes a developer's local paths out of the design docs. Releases, each with a ZIP and notes, are on the [releases page](https://github.com/saylordotorg/moodle-mod_presenterai/releases).
+
+## What's new in 1.0.1
+
+One new optional site setting. No new table, column or capability, and nothing changes for a site that leaves it blank.
+
+- **Gemini address.** Site administration, PresenterAI settings, under the Gemini key. Left blank, PresenterAI calls Google as before. When set, the address stands in for `https://generativelanguage.googleapis.com/v1beta` on every Gemini call: scoring, video frames and slides, transcription and audio scoring. A site can then send Gemini requests through its own gateway, for example one that bills to a Google Cloud project instead of prepaid AI Studio credit. The Gemini key setting then holds the gateway's key. Each request still goes through Moodle's blocked hosts check.
 
 ## What's new in 1.0.0
 
