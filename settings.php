@@ -300,6 +300,13 @@ if ($ADMIN->fulltree) {
         get_string('geminiapikey_desc', 'mod_presenterai')
     ));
     $settings->add(new admin_setting_configtext(
+        'mod_presenterai/geminibaseurl',
+        get_string('geminibaseurl', 'mod_presenterai'),
+        get_string('geminibaseurl_desc', 'mod_presenterai'),
+        '',
+        PARAM_URL
+    ));
+    $settings->add(new admin_setting_configtext(
         'mod_presenterai/geminimodel',
         get_string('geminimodel', 'mod_presenterai'),
         get_string('geminimodel_desc', 'mod_presenterai'),
@@ -358,7 +365,7 @@ if ($ADMIN->fulltree) {
     $vendorfields = [
         'claude' => ['claudeapikey', 'claudemodel', 'claudejudgemodel'],
         'openai' => ['openaiapikey', 'openaimodel', 'openaijudgemodel'],
-        'gemini' => ['geminiapikey', 'geminimodel', 'geminijudgemodel'],
+        'gemini' => ['geminiapikey', 'geminibaseurl', 'geminimodel', 'geminijudgemodel'],
         'compatible' => ['compatibleendpoint', 'compatibleapikey', 'compatiblemodel', 'compatiblejudgemodel'],
     ];
     foreach ($vendorfields as $vendor => $fields) {

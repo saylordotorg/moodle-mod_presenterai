@@ -25,8 +25,8 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'mod_presenterai';
-$plugin->version   = 2026122100;
-$plugin->release   = '1.0.0';
+$plugin->version   = 2026123000;
+$plugin->release   = '1.0.1';
 $plugin->maturity  = MATURITY_STABLE;
 
 // Moodle 4.5 is a long term support release, so a higher floor would put the

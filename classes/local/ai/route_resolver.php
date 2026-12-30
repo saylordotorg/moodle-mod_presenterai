@@ -171,7 +171,9 @@ class route_resolver {
             // D37: transcription by a Gemini model with the Gemini key. An
             // explicit choice, so no fallback to another service.
             $key = secrets::get('geminiapikey');
-            return $key === '' ? null : new gemini_stt_client(new gemini_audio_client($key, gemini_stt_client::model_for($model)));
+            return $key === '' ? null : new gemini_stt_client(
+                new gemini_audio_client($key, gemini_stt_client::model_for($model), self::gemini_native_base())
+            );
         }
         $endpoint = trim((string) get_config('mod_presenterai', 'sttendpoint'));
         if ($endpoint !== '') {
@@ -182,6 +184,30 @@ class route_resolver {
             return new stt_client(stt_client::OPENAI_ENDPOINT, $openaikey, $model);
         }
         return null;
+    }
+
+    /**
+     * The site's own address for Gemini calls, or '' to use Google's.
+     *
+     * The "Gemini address" setting stands in for https://generativelanguage.googleapis.com/v1beta,
+     * so a site can send every Gemini call (scoring, video frames and slides, transcription, audio
+     * scoring) through its own gateway, for example one that bills to a Google Cloud project. The
+     * route stays "gemini" and the requests are unchanged; only where they go differs. Each request
+     * still passes security::is_safe_url() in http_client.
+     *
+     * @return string The address without a trailing slash, or ''.
+     */
+    public static function gemini_base(): string {
+        return rtrim(trim((string) get_config('mod_presenterai', 'geminibaseurl')), '/');
+    }
+
+    /**
+     * The base for Gemini's own generateContent calls: the site's address, or Google's.
+     *
+     * @return string
+     */
+    private static function gemini_native_base(): string {
+        return self::gemini_base() ?: gemini_audio_client::BASE;
     }
 
     /**
@@ -216,7 +242,11 @@ class route_resolver {
         if ($key === '') {
             return null;
         }
-        return new gemini_audio_client($key, trim((string) get_config('mod_presenterai', 'audioscoringmodel')));
+        return new gemini_audio_client(
+            $key,
+            trim((string) get_config('mod_presenterai', 'audioscoringmodel')),
+            self::gemini_native_base()
+        );
     }
 
     /**
@@ -393,7 +423,12 @@ class route_resolver {
             case 'gemini':
                 $key = secrets::get('geminiapikey');
                 $model = self::model('gemini', $judge, 'gemini-3.1-flash-lite', 'gemini-3.1-flash-lite');
-                return $key === '' ? null : new gemini_client($key, $model);
+                $base = self::gemini_base();
+                return $key === '' ? null : new gemini_client(
+                    $key,
+                    $model,
+                    $base === '' ? gemini_client::GEMINI_BASE : $base . '/openai'
+                );
             case 'compatible':
                 $endpoint = trim((string) get_config('mod_presenterai', 'compatibleendpoint'));
                 $model = trim((string) get_config('mod_presenterai', 'compatiblemodel'));
